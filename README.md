@@ -307,3 +307,7 @@ Inspired by and initially based on [AlwaysTrustUserCerts](https://github.com/NVI
 ## License
 
 [MIT](LICENSE)
+
+## More KernelSU modules
+
+Check out my other great KernelSU modules here: https://git.digtvbg.com/explore/repos?q=kernelsu-module&topic=1
