@@ -137,6 +137,105 @@ else
   skip "release cleanup (host-only: needs bash and python3)"
 fi
 
+# -- release versionCode (module-ci.sh release): never at or below what is already offered, i.e. the
+# update.json at the release clone's main tip and the highest versionCode of the published releases.
+# Real: log/die/api, the auth header file, feed_vc/release_vc and the statements from VC= to the floor
+# check, cut from .forgejo/module-ci.sh; run in fixture repos; stubbed: curl (fake forge). The stub
+# answers only a request that carries the token header, and logs its argv to check the token never
+# appears there.
+if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 \
+  && command -v git >/dev/null 2>&1; then
+  VW="$TUC_WORK"/release-vc; mkdir -p "$VW/bin"
+  {
+    echo 'set -euo pipefail'
+    echo 'API=https://forge.invalid/api/v1/repos/example/mod AUTH_DIR=$(mktemp -d)'
+    echo 'BUILT_VC=4 VERSION_CODE_OFFSET=3 VERSION_CODE_FLOOR=0 UPDATE_JSON_PATH=.forgejo/update.json'
+    sed -n '/^log() {/p; /^die() {/p; /^AUTH_H=/p; /^(umask 077; printf .Authorization: token/p; /^api() {/,/^}/p
+      /^feed_vc() {/,/^print(v)/p; /^release_vc() {/,/^print(best)/p' "$TUC_REPO/.forgejo/module-ci.sh"
+    sed -n '/^VC=\$((BUILT_VC + VERSION_CODE_OFFSET))$/,/^\[ "\$VC" -ge "\$VERSION_CODE_FLOOR" \]/p' "$TUC_REPO/.forgejo/module-ci.sh"
+    echo 'echo "VC=$VC"'
+  } > "$VW/vc.sh"
+  # fake curl: -H takes a literal header, @- or @<file>; without the token header it fails like the forge
+  cat > "$VW/bin/curl" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$VCW_CALLS"
+m=GET; u=; prev=; hdrs=
+for a in "$@"; do
+  case "$prev" in
+    -X) m=$a ;;
+    -H) case "$a" in
+          @-) hdrs="$hdrs$(cat)
+" ;;
+          @*) hdrs="$hdrs$(cat "${a#@}")
+" ;;
+          *) hdrs="$hdrs$a
+" ;;
+        esac ;;
+  esac
+  prev=$a; u=$a
+done
+case "$hdrs" in *"Authorization: token $VCW_TOKEN"*) ;; *) echo "stub: no token header" >&2; exit 22 ;; esac
+case "$m $u" in
+  "GET "*"/releases?limit=50") [ "$VCW_LIST" = fail ] && exit 22; cat "$VCW_LIST" ;;
+  *) echo "stub: unexpected $m $u" >&2; exit 22 ;;
+esac
+EOF
+  chmod 755 "$VW/bin/curl"
+  vc_tok="$(printf 'fixture-%s-%s' tok 42)"
+  # vc_repo <dir> <update.json at the first commit|-> [<update.json at main's tip>]
+  vc_repo() {
+    mkdir -p "$1/.forgejo" && git init -q "$1" || return 1
+    for _j in "$2" ${3+"$3"}; do
+      if [ "$_j" = - ]; then printf 'x\n' > "$1/other"; else printf '%s\n' "$_j" > "$1/.forgejo/update.json"; fi
+      (cd "$1" && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm c) || return 1
+    done
+  }
+  vc_list() { printf '%s\n' "$2" > "$VW/$1.json"; }
+  vc_run() {
+    : > "$VW/calls"
+    (cd "$VW/$1" && RELEASE_TOKEN=$vc_tok VCW_TOKEN=$vc_tok VCW_LIST=$2 VCW_CALLS=$VW/calls PATH="$VW/bin:$PATH" TMPDIR=$VW \
+      && export RELEASE_TOKEN VCW_TOKEN VCW_LIST VCW_CALLS PATH TMPDIR && bash "$VW/vc.sh") > "$VW/out" 2> "$VW/err"
+  }
+  # vc_case <name> <repo> <list> <want VC=n | none>
+  vc_case() {
+    vc_run "$2" "$3"; _rc=$?
+    if grep -q -F -- "$vc_tok" "$VW/calls" "$VW/err" "$VW/out"; then
+      ko "release versionCode: $1: the token reached curl's argv or the log"
+    elif [ "$4" = none ] && [ "$_rc" -ne 0 ] && ! grep -q '^VC=' "$VW/out"; then
+      ok "release versionCode: $1: stops before anything is published"
+    elif [ "$4" != none ] && [ "$_rc" -eq 0 ] && [ "$(cat "$VW/out")" = "$4" ]; then
+      ok "release versionCode: $1: $4"
+    else
+      ko "release versionCode: $1 (rc=$_rc, want $4): $(tr '\n' ' ' < "$VW/out") $(tail -n 2 "$VW/err" | tr '\n' ' ')"
+    fi
+  }
+  if ! grep -q '^VC=\$((BUILT_VC' "$VW/vc.sh" || ! grep -q 'VERSION_CODE_FLOOR" \]' "$VW/vc.sh" \
+    || ! grep -q '^api() {' "$VW/vc.sh" || ! grep -q '^AUTH_H=' "$VW/vc.sh"; then
+    ko "release versionCode: VC=/floor statements, api() or the auth header not found in module-ci.sh"
+  elif ! vc_repo "$VW/same" '{"version": "v1-ci1", "versionCode": 7}' \
+    || ! vc_repo "$VW/tip" '{"version": "v1-ci1", "versionCode": 2}' '{"version": "v1-ci2", "versionCode": 9}' \
+    || ! vc_repo "$VW/none" - \
+    || ! vc_repo "$VW/str" '{"version": "v1-ci1", "versionCode": "7"}' \
+    || ! vc_repo "$VW/bad" 'not json'; then
+    ko "release versionCode: fixture repos could not be created"
+  else
+    vc_list low '[{"id": 3, "draft": false, "body": "Built.\nversionCode 3\nsha256 x"}]'
+    vc_list high '[{"id": 4, "draft": false, "body": "Built.\nversionCode 12\nsha256 x"}, {"id": 2, "draft": false, "body": "Built.\nversionCode 5"}]'
+    vc_list order '[{"id": 95, "draft": true, "body": "versionCode 20"}, {"id": 90, "draft": false, "body": "Built.\r\nversionCode 9\r\n"}, {"id": 50, "draft": false, "body": "Built.\nversionCode 14\nsha256 x"}, {"id": 40, "draft": false, "body": "no number"}]'
+    vc_list empty '[]'
+    vc_case "update.json on main holds the built+offset code" same "$VW/low.json" VC=8
+    vc_case "update.json at main's tip, not the dispatched commit" tip "$VW/low.json" VC=10
+    vc_case "a published release above update.json" same "$VW/high.json" VC=13
+    vc_case "highest versionCode, not the highest id; drafts not counted" same "$VW/order.json" VC=15
+    vc_case "no update.json, no releases" none "$VW/empty.json" VC=7
+    vc_case "versionCode in update.json is not a number" str "$VW/low.json" none
+    vc_case "update.json is not JSON" bad "$VW/low.json" none
+    vc_case "release list unreadable" same fail none
+  fi
+else
+  skip "release versionCode (host-only: needs bash, python3 and git)"
+fi
+
 # build step (module-ci.sh build): whatever the build user started is killed after the build,
 # failed or not. setpriv and chown are stubs: the stub records a kill and never runs it (here the
 # test user may well be the build uid, and `kill -9 -1` would end this session).
