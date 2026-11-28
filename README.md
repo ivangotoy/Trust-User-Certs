@@ -134,7 +134,7 @@ Only creations, completed writes, deletions and renames count; reading the certi
 Change detected (2 event(s), first: n cacerts-added/87bc3517.0)
 ```
 
-Every 60 seconds the watcher checks that `inotifyd` is still alive and restarts it if not, followed by one resync. After more than 5 failures in 10 minutes - or when `inotifyd` does not exist - it switches to polling every 30 s. A sync lock serialises the watcher against a sync triggered from the UI; it stores its owner PID, so a process that dies mid-sync cannot leave Live Sync stuck.
+Every 60 seconds the watcher checks that `inotifyd` is still alive and restarts it if not, followed by one resync. After more than 5 failures in 10 minutes - or when `inotifyd` does not exist - it switches to polling every 30 s. A sync lock serialises the watcher, syncs and Force Inject from the UI, and the deferred inject at boot on Android 14+ (which waits up to 20 s for it and then injects anyway); it stores its owner PID, so a process that dies mid-sync cannot leave Live Sync stuck.
 
 PIDs from a file are never trusted on their own: a process counts as the watcher only if it is alive, not a zombie, and its command line contains the module's path. Runtime files are cleared at every boot.
 
@@ -159,12 +159,13 @@ PIDs from a file are never trusted on their own: a process counts as the watcher
 ├── config              - LIVE_SYNC, LOG_LEVEL
 ├── stats               - runtime state (watcher mode and PID, sync counts, INJECT_OK)
 ├── boot_fail_count     - bootloop protection counter
+├── blocked             - present while the bootloop guard is active
 ├── certs/              - your custom certificates
 ├── base_certs/         - pristine snapshot of the OS trust store
 ├── cert_stage/         - the merged set that gets mounted
 ├── locks/              - sync / stats / config locks
 ├── exclude_hashes      - exclusion rules by subject hash
-├── exclude_subjects    - exclusion rules by certificate body substring
+├── exclude_subjects    - exclusion rules by certificate body pattern
 ├── watcher.pid         - runtime only, cleared at boot
 ├── inotifyd.pid        - runtime only
 ├── watch.fifo          - inotifyd → watcher
@@ -199,7 +200,7 @@ su -c 'chmod 644 /data/adb/trust-user-certs/certs/87bc3517.0'
 
 > **Uninstalling the module deletes this directory.** Keep a copy of your custom certificates elsewhere. Updates keep them.
 
-The directory is root-only by design. Versions before v3 used `/data/local/tmp/cert`, which any adb shell could write to - meaning anyone with adb access could install a *system-trusted* CA. Existing certificates are migrated automatically on install and on boot, and the old directory is removed.
+The directory is root-only by design. Versions before v3 used `/data/local/tmp/cert`, which any adb shell could write to - meaning anyone with adb access could install a *system-trusted* CA. Nothing in the old directory is ever imported, neither at install or update nor at boot: it is only reported (installer output, service log) and left alone. Copy any certificates you still need from it into this directory as root.
 
 ---
 
@@ -207,10 +208,10 @@ The directory is root-only by design. Versions before v3 used `/data/local/tmp/c
 
 Certificates matched by a rule are kept out of the system store.
 
-- `exclude_hashes` - one subject hash per line (the part before `.0`)
-- `exclude_subjects` - one substring per line, matched against the certificate body (a PEM file is decoded first); only user and custom certificates are scanned
+- `exclude_hashes` - one subject hash per line (the part before `.0`: eight lowercase hex digits; other lines are ignored)
+- `exclude_subjects` - one pattern per line (a grep basic regular expression, so plain text matches as a substring; escape `.`, `*`, `[` and `\` to match them literally), matched against the certificate body (a PEM file is decoded first); only user and custom certificates are scanned
 
-Lines starting with `#` are ignored. Both files ship with a rule for AdGuard's personal intermediate CA, which conflicts when present in the system store. An excluded certificate is labelled *excluded by rule* and does not count as a failure.
+Lines starting with `#` are ignored. Both files ship with a rule for AdGuard's personal intermediate CA, which conflicts when present in the system store. A certificate that is not in the store and matches a current rule is labelled *excluded by rule* and does not count as a failure; one added since the last sync shows as not trusted until it is synced.
 
 ---
 
@@ -223,13 +224,13 @@ su -c 'sh /data/adb/modules/trust-user-certs/service.sh --status'  # key=value s
 su -c 'sh /data/adb/modules/trust-user-certs/service.sh --certs'  # user/custom certificates, base64 encoded
 su -c 'sh /data/adb/modules/trust-user-certs/service.sh --log 200'  # tail of the service log
 su -c 'sh /data/adb/modules/trust-user-certs/service.sh --clear-log'
-su -c 'sh /data/adb/modules/trust-user-certs/service.sh --force-inject'  # refresh the overlay, rebuilding it if verification fails
-su -c 'sh /data/adb/modules/trust-user-certs/service.sh --sync'  # one live sync pass (restarts a dead watcher)
+su -c 'sh /data/adb/modules/trust-user-certs/service.sh --force-inject'  # refresh the overlay, rebuilding it if verification fails (waits up to 20 s for a running sync, else rc=1)
+su -c 'sh /data/adb/modules/trust-user-certs/service.sh --sync'  # one live sync pass (restarts a dead watcher; skipped while BLOCKED)
 su -c 'sh /data/adb/modules/trust-user-certs/service.sh --watch-start'  # start the Live Sync watcher
 su -c 'sh /data/adb/modules/trust-user-certs/service.sh --watch-stop'
 su -c 'sh /data/adb/modules/trust-user-certs/service.sh --config LIVE_SYNC 1'  # also starts/stops the watcher
 su -c 'sh /data/adb/modules/trust-user-certs/service.sh --config LOG_LEVEL 2'
-su -c 'sh /data/adb/modules/trust-user-certs/service.sh --reset-fail'
+su -c 'sh /data/adb/modules/trust-user-certs/service.sh --reset-fail'  # lift the bootloop guard (rc=1 if the counter cannot be written or the guard stays active)
 ```
 
 Quick health check:
@@ -252,7 +253,7 @@ The trust store is not overlaid. Check the service log for `Verify FAILED`; the 
 The overlay is active but not every user or custom certificate is trusted: one did not reach the store, or it has a wrong file name (Android ignores it, the card is tagged *wrong file name* and shows the right name). The certificate list marks which one. A certificate dropped by an exclusion rule is labelled *excluded by rule* and does not count as a failure.
 
 **Status shows BLOCKED**
-The bootloop guard tripped after three boots that did not complete. Press Reset Fail Counter, or:
+The bootloop guard tripped after three boots that did not complete. Until it is lifted nothing injects on its own: Live Sync and Force Sync skip, only Force Inject (which lifts the guard when it succeeds) injects. Press Reset Fail Counter, or:
 
 ```sh
 su -c 'echo 0 > /data/adb/trust-user-certs/boot_fail_count'
@@ -280,7 +281,7 @@ The root manager did not provide a working `ksu` JavaScript bridge. Open the mod
 
 ## Uninstalling
 
-Removing the module takes effect at the next reboot: the overlay is no longer mounted, and `uninstall.sh` stops anything left of Live Sync and deletes `/data/adb/trust-user-certs`, **including any custom certificates**. Your user certificates in Android Settings are untouched.
+Removing the module takes effect at the next reboot: the root manager removes it early in that boot (its post-fs-data stage, before the module boot scripts run), so the overlay is never mounted again and apps see the stock trust store. In a late-load root mode the system is already running at that point, and a late load repeated in the same session can find the overlay still mounted. `uninstall.sh` runs at that point; it stops anything left of Live Sync, unmounts any overlay still there and deletes `/data/adb/trust-user-certs`, **including any custom certificates**. Your user certificates in Android Settings are untouched.
 
 ---
 
