@@ -4,6 +4,72 @@
 # inject.sh - certificate staging and trust-store injection.
 # Requires sh/common.sh to be sourced first.
 
+# sizes_match <dst> <src>... - true if every regular file of the sources is in
+# <dst> with the size it has in the last source holding that name (a later
+# source overrides an earlier one, as the copies do). Prints every name that
+# is missing or has another size. A full /data or tmpfs can leave a file out,
+# empty or cut part way. One wc per directory and one awk in all; without any
+# awk, a slower loop with one wc per file.
+sizes_match() {
+  _sm_dst="$1"
+  shift
+  if [ -z "$CMD_AWK" ]; then
+    _sm_rc=0
+    while [ $# -gt 0 ]; do
+      _sm_s="$1"
+      shift
+      for _sm_f in "$_sm_s"/*; do
+        [ -f "$_sm_f" ] || continue
+        _sm_n="${_sm_f##*/}"
+        _sm_later=0
+        for _sm_l in "$@"; do
+          [ -f "$_sm_l/$_sm_n" ] && { _sm_later=1; break; }
+        done
+        [ "$_sm_later" = 1 ] && continue
+        if [ ! -f "$_sm_dst/$_sm_n" ] ||
+          [ "$(wc -c <"$_sm_f")" != "$(wc -c <"$_sm_dst/$_sm_n")" ]; then
+          printf '%s\n' "$_sm_n"
+          _sm_rc=1
+        fi
+      done
+    done
+    unset _sm_dst _sm_s _sm_f _sm_n _sm_later _sm_l
+    return "$_sm_rc"
+  fi
+  _sm_out=$({
+    for _sm_d in "$@"; do wc -c "$_sm_d"/* 2>/dev/null; done
+    echo '--'
+    wc -c "$_sm_dst"/* 2>/dev/null
+  } | $CMD_AWK '
+    $0 == "--" { dst = 1; next }
+    {
+      s = $1; p = $0
+      sub(/^[ \t]*[0-9]+[ \t]+/, "", p)
+      if (index(p, "/") == 0) next
+      n = p; sub(/.*\//, "", n)
+      if (dst) D[n] = s; else W[n] = s
+    }
+    END {
+      bad = 0
+      for (n in W) if (!(n in D) || D[n] != W[n]) { print n; bad = 1 }
+      exit bad
+    }')
+  _sm_rc=$?
+  # wc also lists directories; the copies skip them, so only names that are
+  # a regular file in some source are a shortfall (checked on this path only).
+  if [ "$_sm_rc" -ne 0 ]; then
+    _sm_out=$(printf '%s\n' "$_sm_out" | while IFS= read -r _sm_n; do
+      for _sm_d in "$@"; do
+        [ -f "$_sm_d/$_sm_n" ] && { printf '%s\n' "$_sm_n"; break; }
+      done
+    done)
+    _sm_rc=0
+    [ -z "$_sm_out" ] || { printf '%s\n' "$_sm_out"; _sm_rc=1; }
+  fi
+  unset _sm_dst _sm_d _sm_out _sm_n
+  return "$_sm_rc"
+}
+
 # ── Pristine snapshot of the OS trust store ───────────────────────────────────
 # Taken only while our own overlay is NOT active, so re-staging never feeds our
 # merged set back into itself. This is what makes cert *removal* propagate:
@@ -21,7 +87,14 @@ refresh_base_certs() {
   if dir_has_files "$_rb_live"; then
     rm -f "$BASE_CERT_DIR"/* 2>/dev/null
     cp -f "$_rb_live"/* "$BASE_CERT_DIR"/ 2>/dev/null
+    # Every file must have arrived whole.
+    if ! _rb_bad=$(sizes_match "$BASE_CERT_DIR" "$_rb_live"); then
+      log_error "Base snapshot incomplete: $(printf '%s\n' "$_rb_bad" | head -n 1) not copied whole from $_rb_live (is /data full?)"
+      unset _rb_live _rb_bad
+      return 1
+    fi
     log_debug "Base snapshot refreshed: $(count_files "$BASE_CERT_DIR") certs from $_rb_live"
+    unset _rb_bad
   else
     log_warn "Live trust store $_rb_live is empty - snapshot not refreshed"
   fi
@@ -53,6 +126,14 @@ remove_conflicting_certs() {
       case "$_rc_hash" in
         '' | '#'*) continue ;;
       esac
+      # A rule is a subject hash, never a path: anything else is skipped.
+      case "$_rc_hash" in
+        [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+        *)
+          log_warn "exclude_hashes: '$_rc_hash' is not an 8-digit lowercase hex hash - ignored"
+          continue
+          ;;
+      esac
       if [ -f "$_rc_dir/$_rc_hash.0" ] || [ -n "$(ls "$_rc_dir/$_rc_hash".* 2>/dev/null)" ]; then
         rm -f "$_rc_dir/$_rc_hash".* 2>/dev/null
         log_debug "Excluded by hash: $_rc_hash"
@@ -75,22 +156,56 @@ remove_conflicting_certs() {
       [ -f "$_rc_f" ] || continue
       _rc_base="${_rc_f##*/}"
       [ -f "$_rc_dir/$_rc_base" ] || continue
-      while IFS= read -r _rc_pat; do
-        _rc_pat="${_rc_pat%"$CR"}"
-        case "$_rc_pat" in
-          '' | '#'*) continue ;;
-        esac
-        if cert_has "$_rc_pat" "$_rc_f"; then
-          rm -f "$_rc_dir/$_rc_base" 2>/dev/null
-          log_debug "Excluded by subject '$_rc_pat': $_rc_base"
-          break
-        fi
-      done <"$EXCLUDE_SUBJ_FILE"
+      if _rc_pat=$(rule_subject_match "$_rc_f"); then
+        rm -f "$_rc_dir/$_rc_base" 2>/dev/null
+        log_debug "Excluded by subject '$_rc_pat': $_rc_base"
+      fi
     done
   done
 
   unset _rc_dir _rc_hash _rc_src _rc_f _rc_base _rc_pat
   return 0
+}
+
+# rule_subject_match <file> - prints the first exclude_subjects pattern found
+# in the certificate (rc 0), or nothing (rc 1).
+rule_subject_match() {
+  [ -s "$EXCLUDE_SUBJ_FILE" ] || return 1
+  while IFS= read -r _rs_pat; do
+    _rs_pat="${_rs_pat%"$CR"}"
+    case "$_rs_pat" in
+      '' | '#'*) continue ;;
+    esac
+    if cert_has "$_rs_pat" "$1"; then
+      printf '%s\n' "$_rs_pat"
+      unset _rs_pat
+      return 0
+    fi
+  done <"$EXCLUDE_SUBJ_FILE"
+  unset _rs_pat
+  return 1
+}
+
+# cert_excluded <file> - true if a rule drops this user/custom certificate:
+# an exclude_hashes line names the part of its file name before the dot, or
+# an exclude_subjects pattern is in it. The same rules the staging applies;
+# --status and --certs use this, not the stage.
+cert_excluded() {
+  _ce_h="${1##*/}"
+  _ce_h="${_ce_h%%.*}"
+  if [ -f "$EXCLUDE_HASH_FILE" ]; then
+    while IFS= read -r _ce_l; do
+      [ "${_ce_l%"$CR"}" = "$_ce_h" ] || continue
+      case "$_ce_h" in
+        [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
+          unset _ce_h _ce_l
+          return 0
+          ;;
+      esac
+    done <"$EXCLUDE_HASH_FILE"
+  fi
+  unset _ce_h _ce_l
+  rule_subject_match "$1" >/dev/null
 }
 
 # ── Custom certs ──────────────────────────────────────────────────────────────
@@ -121,17 +236,22 @@ copy_custom_certs() {
 }
 
 # ── Build the full certificate set ────────────────────────────────────────────
+# Returns 1 if any copy came up short (a full /data, say). The callers then
+# leave the trust store alone: sync_store deletes whatever is not staged, and
+# a mount of a short stage would hide the stock certificates from every app.
 stage_certs() {
-  refresh_base_certs
+  refresh_base_certs || return 1
 
   mkdir -p "$CERT_STAGE" 2>/dev/null
   rm -f "$CERT_STAGE"/* 2>/dev/null
 
   cp -f "$BASE_CERT_DIR"/* "$CERT_STAGE"/ 2>/dev/null
+  _sc_src="$BASE_CERT_DIR"
 
   if ! dir_has_files "$CERT_STAGE"; then
     log_warn "Base snapshot empty - falling back to the live store"
-    cp -f "$(trust_store_dir)"/* "$CERT_STAGE"/ 2>/dev/null
+    _sc_src=$(trust_store_dir)
+    cp -f "$_sc_src"/* "$CERT_STAGE"/ 2>/dev/null
   fi
 
   if dir_has_files "$USER_CERT_DIR"; then
@@ -142,10 +262,69 @@ stage_certs() {
   fi
 
   copy_custom_certs "$CERT_STAGE"
+
+  # Checked before the exclusion rules, which may drop any of these on purpose.
+  # A failed stage is removed, so a half-built set is never taken for the
+  # real one (STAGE_CERTS in --status counts it).
+  if ! dir_has_files "$CERT_STAGE"; then
+    log_error "Staging failed: no certificates staged"
+    rm -rf "$CERT_STAGE" 2>/dev/null
+    unset _sc_src
+    return 1
+  fi
+  if ! _sc_bad=$(sizes_match "$CERT_STAGE" "$_sc_src" "$USER_CERT_DIR" "$CUSTOM_CERT_DIR"); then
+    log_error "Staging failed: $(printf '%s\n' "$_sc_bad" | head -n 1) was not copied whole (is /data full?)"
+    rm -rf "$CERT_STAGE" 2>/dev/null
+    unset _sc_src _sc_bad
+    return 1
+  fi
+  unset _sc_src _sc_bad
+
   remove_conflicting_certs "$CERT_STAGE"
 
   log_info "Staged $(count_files "$CERT_STAGE") certificates"
   return 0
+}
+
+# ── Copy into the live store ──────────────────────────────────────────────────
+# store_fill <store> - copies the stage into <store> and prints the files that
+# did not arrive whole (rc 1). Only what is missing from <store> or differs in
+# size is copied, plus user/custom certificates whose content changed: a copy
+# that fails on a full tmpfs then never touches a stock certificate apps
+# already trust.
+store_fill() {
+  _sf_store="$1"
+  if ! dir_has_files "$_sf_store"; then
+    cp -f "$CERT_STAGE"/* "$_sf_store"/ 2>/dev/null
+  else
+    _sf_need=$(sizes_match "$_sf_store" "$CERT_STAGE")
+    _sf_nl='
+'
+    for _sf_f in "$CERT_STAGE"/*; do
+      [ -f "$_sf_f" ] || continue
+      _sf_n="${_sf_f##*/}"
+      case "$_sf_nl$_sf_need$_sf_nl" in
+        *"$_sf_nl$_sf_n$_sf_nl"*) ;;
+        *)
+          [ -f "$USER_CERT_DIR/$_sf_n" ] || [ -f "$CUSTOM_CERT_DIR/$_sf_n" ] || continue
+          cmp -s "$_sf_f" "$_sf_store/$_sf_n" 2>/dev/null && continue
+          ;;
+      esac
+      cp -f "$_sf_f" "$_sf_store"/ 2>/dev/null
+    done
+  fi
+  _sf_bad=$(sizes_match "$_sf_store" "$CERT_STAGE")
+  _sf_rc=$?
+  if [ "$_sf_rc" -ne 0 ]; then
+    # Every such name was copied by this run; a cut file is no certificate,
+    # and left in place it would count as trusted in --status.
+    printf '%s\n' "$_sf_bad" | while IFS= read -r _sf_n; do
+      [ -n "$_sf_n" ] && rm -f "$_sf_store/$_sf_n" 2>/dev/null
+    done
+    printf '%s\n' "$_sf_bad" | head -n 1
+  fi
+  unset _sf_store _sf_f _sf_n _sf_need _sf_nl _sf_bad
+  return "$_sf_rc"
 }
 
 # ── Verification ──────────────────────────────────────────────────────────────
@@ -199,28 +378,53 @@ verify_inject() {
   return 1
 }
 
+# mount_tmpfs <dir> - a tmpfs that is 0755 from the start: the default 1777
+# would let any uid add a file until fix_permissions runs. A mount that
+# refuses the option gets the plain call.
+mount_tmpfs() {
+  mount -t tmpfs -o mode=0755 tmpfs "$1" 2>/dev/null ||
+    mount -t tmpfs tmpfs "$1" 2>/dev/null
+}
+
 # ── Android <= 13: tmpfs over /system/etc/security/cacerts ────────────────────
 inject_low() {
   _il_ctx=$(read_selinux_context "$SYSTEM_CERT_DIR")
-  stage_certs
+  if ! stage_certs; then
+    log_error "Nothing mounted - the trust store is left as it is"
+    write_stats "INJECT_OK=0"
+    unset _il_ctx
+    return 1
+  fi
 
+  _il_new=0
   if ! is_mounted "$SYSTEM_CERT_DIR"; then
-    if ! mount -t tmpfs tmpfs "$SYSTEM_CERT_DIR" 2>/dev/null; then
+    if ! mount_tmpfs "$SYSTEM_CERT_DIR"; then
       log_error "Failed to mount tmpfs on $SYSTEM_CERT_DIR"
       write_stats "INJECT_OK=0"
-      unset _il_ctx
+      unset _il_ctx _il_new
       return 1
     fi
+    _il_new=1
     log_info "tmpfs mounted on $SYSTEM_CERT_DIR"
   else
     log_debug "tmpfs already present on $SYSTEM_CERT_DIR - refreshing contents"
   fi
 
-  cp -f "$CERT_STAGE"/* "$SYSTEM_CERT_DIR"/ 2>/dev/null
+  if ! _il_bad=$(store_fill "$SYSTEM_CERT_DIR"); then
+    log_error "Copy into $SYSTEM_CERT_DIR incomplete: $_il_bad (is the tmpfs full?)"
+    # A tmpfs this run mounted goes again, so the stock store shows; stock
+    # files in one that was already there were left untouched.
+    if [ "$_il_new" = 1 ] && umount "$SYSTEM_CERT_DIR" 2>/dev/null; then
+      log_warn "tmpfs removed again - the stock trust store is back"
+    fi
+    write_stats "INJECT_OK=0"
+    unset _il_ctx _il_new _il_bad
+    return 1
+  fi
   fix_permissions "$SYSTEM_CERT_DIR"
   apply_selinux_context "$_il_ctx" "$SYSTEM_CERT_DIR"
 
-  unset _il_ctx
+  unset _il_ctx _il_new _il_bad
   verify_inject
 }
 
@@ -253,39 +457,68 @@ unmount_apex_overlay() {
   return 0
 }
 
+# Order: the new set is built and checked on its own tmpfs first; the active
+# overlay is released only once that set is complete, so any failure up to
+# that point leaves it in place. A bind that fails after the release leaves
+# the stock store (nothing else is bound then); a restore bind of the old set
+# would fail the same way, so none is tried.
 inject_high() {
-  stage_certs
+  if ! stage_certs; then
+    log_error "Nothing mounted - the trust store is left as it is"
+    write_stats "INJECT_OK=0"
+    return 1
+  fi
   fix_permissions "$CERT_STAGE"
 
   _ih_ver=""
-  for _ih_cand in /apex/com.android.conscrypt@*; do
+  for _ih_cand in "${APEX_CONSCRYPT_DIR%/cacerts}"@*; do
     [ -d "$_ih_cand" ] || continue
     _ih_ver="$_ih_cand"
     break
   done
   log_debug "Versioned apex dir: ${_ih_ver:-none}"
 
-  unmount_apex_overlay "$_ih_ver"
-
+  # A staging tmpfs left by an interrupted run would stay mounted under the
+  # new one for good.
+  _ih_i=0
+  while is_mounted "$TEMP_MOUNT" && [ "$_ih_i" -lt 10 ]; do
+    umount "$TEMP_MOUNT" 2>/dev/null || umount -l "$TEMP_MOUNT" 2>/dev/null || break
+    _ih_i=$((_ih_i + 1))
+  done
+  unset _ih_i
   rm -rf "$TEMP_MOUNT" 2>/dev/null
   mkdir -p "$TEMP_MOUNT" 2>/dev/null
-  if ! mount -t tmpfs tmpfs "$TEMP_MOUNT" 2>/dev/null; then
-    log_error "Failed to mount tmpfs on $TEMP_MOUNT"
+  if ! mount_tmpfs "$TEMP_MOUNT"; then
+    log_error "Failed to mount tmpfs on $TEMP_MOUNT - the trust store is left as it is"
     write_stats "INJECT_OK=0"
-    unset _ih_ver
+    unset _ih_ver _ih_cand
     return 1
   fi
 
-  cp -f "$CERT_STAGE"/* "$TEMP_MOUNT"/ 2>/dev/null
+  if ! _ih_bad=$(store_fill "$TEMP_MOUNT"); then
+    log_error "New certificate set incomplete: $_ih_bad (is the tmpfs full?) - the trust store is left as it is"
+    umount "$TEMP_MOUNT" 2>/dev/null
+    rmdir "$TEMP_MOUNT" 2>/dev/null
+    write_stats "INJECT_OK=0"
+    unset _ih_ver _ih_cand _ih_bad
+    return 1
+  fi
   fix_permissions "$TEMP_MOUNT"
+
+  # The set is complete: swap. The label is read from the bare dir, after
+  # the old overlay is gone.
+  unmount_apex_overlay "$_ih_ver"
   apply_selinux_context "$(read_selinux_context "$APEX_CONSCRYPT_DIR")" "$TEMP_MOUNT"
 
-  _ih_rc=0
   if mount -o bind "$TEMP_MOUNT" "$APEX_CONSCRYPT_DIR" 2>/dev/null; then
     log_debug "bind ok: $APEX_CONSCRYPT_DIR"
   else
-    log_error "bind FAILED: $APEX_CONSCRYPT_DIR"
-    _ih_rc=1
+    log_error "bind FAILED: $APEX_CONSCRYPT_DIR - the stock trust store is in place"
+    umount "$TEMP_MOUNT" 2>/dev/null
+    rmdir "$TEMP_MOUNT" 2>/dev/null
+    write_stats "INJECT_OK=0"
+    unset _ih_ver _ih_cand _ih_bad
+    return 1
   fi
 
   if [ -n "$_ih_ver" ] && [ -d "$_ih_ver/cacerts" ]; then
@@ -324,13 +557,7 @@ inject_high() {
   umount "$TEMP_MOUNT" 2>/dev/null
   rmdir "$TEMP_MOUNT" 2>/dev/null
 
-  if [ "$_ih_rc" -ne 0 ]; then
-    write_stats "INJECT_OK=0"
-    unset _ih_ver _ih_rc _ih_pid
-    return 1
-  fi
-
-  unset _ih_ver _ih_rc _ih_pid _ih_cand
+  unset _ih_ver _ih_pid _ih_cand _ih_bad
   verify_inject
 }
 
@@ -354,7 +581,20 @@ sync_store() {
     return $?
   fi
 
-  stage_certs
+  if ! stage_certs; then
+    log_error "Sync skipped - the trust store is left as it is"
+    write_stats "INJECT_OK=0"
+    unset _ss_store
+    return 1
+  fi
+
+  # New and changed certificates first; stock ones already live are kept.
+  if ! _ss_bad=$(store_fill "$_ss_store"); then
+    log_error "Sync incomplete: $_ss_bad did not reach $_ss_store whole (is the tmpfs full?) - stock certificates untouched"
+    write_stats "INJECT_OK=0"
+    unset _ss_store _ss_bad
+    return 1
+  fi
 
   # Propagate deletions: anything in the live store that is no longer staged.
   for _ss_f in "$_ss_store"/*; do
@@ -364,18 +604,27 @@ sync_store() {
     log_debug "Removed stale cert ${_ss_f##*/}"
   done
 
-  cp -f "$CERT_STAGE"/* "$_ss_store"/ 2>/dev/null
   fix_permissions "$_ss_store"
   if [ "$SDK" -le 33 ]; then
     apply_selinux_context "" "$_ss_store"
+  else
+    # As inject_high: the files get the store dir's own label (the one copied
+    # from the stock dir at inject), not whatever a new file inherited.
+    apply_selinux_context "$(read_selinux_context "$_ss_store")" "$_ss_store"
   fi
 
-  unset _ss_store _ss_f
+  unset _ss_store _ss_f _ss_bad
   verify_inject
 }
 
 # Live sync - sync_store plus counters, serialised against the watcher.
+# Nothing automatic (watcher, poll loop) and no Force Sync injects while the
+# bootloop guard is active: sync_store would escalate to inject_full.
 do_live_sync() {
+  if guard_blocked; then
+    log_warn "Live sync skipped - the bootloop guard is active; Force Inject or service.sh --reset-fail lifts it"
+    return 1
+  fi
   if ! lock_acquire "$SYNC_LOCK" 20; then
     log_warn "Live sync skipped - another sync is still running"
     return 1
