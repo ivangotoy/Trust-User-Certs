@@ -29,6 +29,8 @@ test_stale_temp_files_are_removed_at_boot() {
     : >"$TUC_DATA/$f"
   done
   run_mod post-fs-data.sh
-  assert_eq "$(ls "$TUC_DATA" | grep -c '\.tmp\.')" 0 "temp files left"
+  set -- "$TUC_DATA"/*.tmp.*
+  [ -e "$1" ] || set --
+  assert_eq "$#" 0 "temp files left"
   assert_grep '^LOG_LEVEL=2$' "$TUC_DATA/config" "config kept"
 }

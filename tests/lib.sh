@@ -77,7 +77,44 @@ for f in "$TUC_ROOT/.under/$n"/* "$TUC_ROOT/.under/$n"/.[!.]*; do [ -e "$f" ] &&
 exit 0
 EOF
   # Tools that must never act on the host: log and succeed.
-  for t in nsenter chcon chown restorecon pkill; do
+  # nsenter --mount=<fake proc>/<pid>/ns/mnt -- ...: logs, and keeps that
+  # fake process's mountinfo in step for umount and for the module's guarded
+  # bind (sh -c ... tuc <src> <dst> <probe>: binds only if <src>/<probe> exists).
+  cat >"$TUC_STUBS/nsenter" <<'EOF'
+#!/bin/sh
+printf 'nsenter %s\n' "$*" >>"$TUC_CALLS"
+ns=""
+case "$1" in --mount=*) ns=${1#--mount=}; ns=${ns%/ns/mnt} ;; esac
+shift
+[ "$1" = -- ] && shift
+[ -n "$ns" ] && [ -d "$ns" ] || exit 0
+mi="$ns/mountinfo"
+case "$1" in
+  umount)
+    [ "$2" = -l ] && shift
+    # like the kernel: only the top mount on the dir goes
+    n=$("$TUC_REAL_GREP" -n -F " $2 " "$mi" 2>/dev/null | tail -n 1)
+    [ -n "$n" ] || exit 1
+    sed "${n%%:*}d" "$mi" >"$mi.n"; cat "$mi.n" >"$mi"; rm -f "$mi.n"
+    ;;
+  /system/bin/sh)
+    if [ "$4" = tucu ]; then
+      # the module's unmount script: every mount on each given dir goes
+      shift 4
+      for d in "$@"; do
+        [ -n "$d" ] || continue
+        "$TUC_REAL_GREP" -v " $d " "$mi" >"$mi.n"; cat "$mi.n" >"$mi"; rm -f "$mi.n"
+      done
+      exit 0
+    fi
+    [ -f "$5/$7" ] || exit 1
+    printf '1 1 0:1 / %s rw - tmpfs tmpfs rw\n' "$6" >>"$mi"
+    [ -n "$8" ] && [ -d "$8" ] && printf '1 1 0:1 / %s rw - tmpfs tmpfs rw\n' "$8" >>"$mi"
+    ;;
+esac
+exit 0
+EOF
+  for t in chcon chown restorecon pkill; do
     printf '#!/bin/sh\nprintf "%s %%s\\n" "$*" >>"$TUC_CALLS"\nexit 0\n' "$t" >"$TUC_STUBS/$t"
   done
   # No process is ever detached from a test.
@@ -168,7 +205,8 @@ new_device() {
     "$TUC_ROOT/data/misc/user/0" \
     "$TUC_ROOT/system/etc/security/cacerts" \
     "$TUC_ROOT/apex/com.android.conscrypt/cacerts" \
-    "$TUC_ROOT/mnt"
+    "$TUC_ROOT/mnt" \
+    "$TUC_ROOT/proc"
   TUC_MOD="$TUC_ROOT/data/adb/modules/trust-user-certs"
   TUC_MOUNTS="$TUC_ROOT/mounts"
   TUC_CALLS="$TUC_ROOT/calls"
@@ -208,6 +246,7 @@ USER_CERT_PARENT="\${USER_CERT_DIR%/*}"
 SYSTEM_CERT_DIR="\$R/system/etc/security/cacerts"
 APEX_CONSCRYPT_DIR="\$R/apex/com.android.conscrypt/cacerts"
 TEMP_MOUNT="\$R/mnt/tuc_stage"
+PROC_DIR="\$R/proc"
 is_mounted() { grep -q " \$1 " "\$TUC_MOUNTS" 2>/dev/null; }
 . "$TUC_WORK/overrides.sh"
 # Test-only overrides of common.sh functions for scripts run with run_mod.

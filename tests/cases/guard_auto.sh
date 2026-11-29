@@ -14,7 +14,8 @@ blocked_device() {
 test_force_sync_does_not_inject_while_blocked() {
   blocked_device
   out=$(run_mod service.sh --sync)
-  assert_eq "$out" "rc=1" "sync rc"
+  assert_eq "$out" "blocked=1
+rc=1" "sync output (blocked, rc)"
   assert_eq "$(cat "$TUC_MOUNTS")" "" "nothing mounted"
   assert_eq "$(stat_of LIVESYNCS)" "" "no sync counted"
   assert_grep "bootloop guard is active" "$TUC_LOG" "skip logged"

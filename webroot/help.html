@@ -262,13 +262,13 @@
   <p>Because the set is always rebuilt from the stock snapshot, a certificate you remove disappears from the system store too.</p>
 
   <h3>Android 14 and newer</h3>
-  <p>The trust store lives in the Conscrypt APEX (<code>/apex/com.android.conscrypt/cacerts</code>). It cannot be mounted over this early in boot, so <code>post-fs-data.sh</code> only marks the work as deferred; <code>service.sh</code> waits for zygote, then bind-mounts the merged set over the APEX path and into the mount namespaces of init and zygote with <code>nsenter</code>.</p>
+  <p>The trust store lives in the Conscrypt APEX (<code>/apex/com.android.conscrypt/cacerts</code>). It cannot be mounted over this early in boot, so <code>post-fs-data.sh</code> only marks the work as deferred; <code>service.sh</code> waits for zygote, then bind-mounts the merged set over the APEX path and into the mount namespaces of init, zygote and every app already running with <code>nsenter</code>. Zygote is found by its command line, since on some ROMs its process name is <code>main</code>.</p>
 
   <h3>Android 13 and older</h3>
   <p>A tmpfs holding the merged set is mounted over <code>/system/etc/security/cacerts</code> at <code>post-fs-data</code>, before any app starts.</p>
 
   <h3>Verification</h3>
-  <p>Every inject and sync is checked against the live store: the store must hold at least the staged set, and every user and custom certificate must actually be there. The result is <code>INJECT_OK</code> and a log line such as:</p>
+  <p>Every inject and sync is checked against the live store: the store must hold at least the staged set, and every user and custom certificate must actually be there. On Android 14+ zygote, which every app is started from, must see the overlay too. The result is <code>INJECT_OK</code> and a log line such as:</p>
   <pre class="file">Verify OK - 151 certs live, 1/1 user certs trusted, 1/1 custom certs trusted</pre>
   <p>A mount that silently failed is reported as a failure, never as a success.</p>
   <div class="note">

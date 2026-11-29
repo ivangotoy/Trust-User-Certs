@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v5.4
 
 **Module**
 - The bootloop guard stays active after a blocked boot until Reset Fail Counter or Force Inject lifts it; Live Sync and polling do not inject meanwhile. Reset Fail Counter reports a failure when the guard stays active, and the WebUI shows it as an error.
@@ -11,11 +11,13 @@
 - `exclude_hashes` lines other than eight lowercase hex digits are ignored.
 - `--status`, `--certs` and the WebUI count a certificate as excluded only when it is not in the store and a rule matches it; one added since the last sync shows as not trusted. `STAGE_CERTS` is empty while a sync runs.
 - Poll mode no longer misses a change made during a sync.
+- On Android 14+ a Live Sync gives the certificates it adds the trust store's own SELinux label.
 - An empty certificate directory no longer gets a stray file named `*`.
 - The boot fail counter, stats and config are written via a temporary file, so a failed write keeps the old value.
-
-**Tests**
-- `sh tests/run.sh` runs syntax checks and behaviour tests with stubbed device tools, no device needed.
+- Android 14+: Force Inject after a blocked boot (and any other full inject while the phone is running) now reaches the apps. Before, it missed zygote64 on ROMs where its process name is `main` (HyperOS), so apps kept the stock store while the log said "Verify OK". This was already wrong in v5.3.
+- Android 14+: verification also checks that zygote sees the overlay, so a miss shows as a failure and Force Inject repairs it. Apps already running get the certificates as well.
+- The temporary `/mnt/tuc_stage` mount no longer stays behind after an inject.
+- Force Sync while the bootloop guard is active says "Sync skipped - the bootloop guard is active" instead of "Sync failed".
 
 ## v5.3
 

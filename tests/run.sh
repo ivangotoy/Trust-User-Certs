@@ -74,6 +74,7 @@ done
 TUC_N=0
 if [ "$_safe" = 1 ]; then
   for c in "$TUC_REPO"/tests/cases/*.sh; do
+    # shellcheck source=/dev/null
     . "$c"
   done
   for t in $(sed -n 's/^\(test_[a-z0-9_]*\)() *{.*/\1/p' "$TUC_REPO"/tests/cases/*.sh); do

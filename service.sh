@@ -357,7 +357,8 @@ cmd_watch_stop() {
 
 # ── UI commands ───────────────────────────────────────────────────────────────
 cmd_force_inject() {
-  log_sep "Force inject (from UI)"
+  log_sep "Force inject"
+  lock_is_held "$SYNC_LOCK" && log_info "Waiting for the running sync to finish"
   # Serialised with Live Sync: both rebuild the stage, and one run's pass that
   # removes unstaged certs from the store would hit the other's half-built one.
   if ! lock_acquire "$SYNC_LOCK" 20; then
@@ -392,9 +393,11 @@ cmd_force_inject() {
 }
 
 cmd_sync() {
-  log_sep "Manual sync (from UI)"
+  log_sep "Manual sync"
   do_live_sync
   _rc=$?
+  # Skipped on purpose, not failed: the WebUI says why.
+  guard_blocked && echo "blocked=1"
 
   # Live Sync is meant to be on but the watcher is gone - most likely it was
   # started from the WebUI and died with the manager app. Bring it back.
@@ -414,7 +417,7 @@ cmd_sync() {
 
 cmd_reset_fail() {
   if ! write_fail_count 0; then
-    log_error "Boot fail counter could not be reset from the UI (still $(read_fail_count))"
+    log_error "Boot fail counter could not be reset (still $(read_fail_count))"
     echo "rc=1"
     return 1
   fi
@@ -425,7 +428,7 @@ cmd_reset_fail() {
     echo "rc=1"
     return 1
   fi
-  log_info "Boot fail counter reset from the UI"
+  log_info "Boot fail counter reset"
   echo "rc=0"
 }
 
@@ -637,7 +640,7 @@ cmd_log() {
 
 cmd_clear_log() {
   printf '' >"$LOG_FILE" 2>/dev/null
-  log_info "Log cleared from the UI"
+  log_info "Log cleared"
   echo "rc=0"
 }
 
