@@ -14,6 +14,8 @@ DATA_DIR="/data/adb/$MODULE_ID"
 CONFIG_FILE="$DATA_DIR/config"
 STATS_FILE="$DATA_DIR/stats"
 FAIL_FILE="$DATA_DIR/boot_fail_count"
+# Written by post-fs-data.sh when the bootloop guard blocks a boot.
+BLOCK_MARKER="$DATA_DIR/blocked"
 LOG_DIR="$DATA_DIR/logs"
 LOG_FILE="$LOG_DIR/service.log"
 LOCK_DIR="$DATA_DIR/locks"
@@ -419,6 +421,26 @@ log_rotate() {
 }
 
 # ── Locking (mkdir is atomic on every filesystem Android ships) ───────────────
+# lock_owner_alive <pid> - a live process of this module (its command line
+# names the module dir), not just any process that got a recycled pid.
+lock_owner_alive() { pid_is "$1" "$MODULE_ID"; }
+
+# _lock_drop <lockdir> - moves a stale lock aside and removes it. mv is one
+# rename: of several callers that found the same stale lock only one wins,
+# so none of them can delete a lock another has just taken. The unique name
+# ends in .lock, so the boot cleanup in post-fs-data.sh catches leftovers.
+_lock_drop() {
+  _ld_tmp="${1%.lock}.stale$$.lock"
+  rm -rf "$_ld_tmp" 2>/dev/null
+  if mv "$1" "$_ld_tmp" 2>/dev/null; then
+    rm -rf "$_ld_tmp" 2>/dev/null
+    unset _ld_tmp
+    return 0
+  fi
+  unset _ld_tmp
+  return 1
+}
+
 # lock_acquire <lockdir> [timeout_seconds]
 lock_acquire() {
   _lk_path="$1"
@@ -428,18 +450,34 @@ lock_acquire() {
   while ! mkdir "$_lk_path" 2>/dev/null; do
     _lk_i=$((_lk_i + 1))
     if [ "$_lk_i" -gt "$_lk_timeout" ]; then
-      unset _lk_path _lk_timeout _lk_i
+      # A holder killed between its mkdir and its pid write leaves a lock
+      # that nothing else ever clears. Still without a pid after a whole
+      # timeout, it is moved aside (only one waiter wins the mv) and removed
+      # with rmdir, which fails if a pid appeared after all; then it is
+      # handed back.
+      if [ ! -f "$_lk_path/pid" ]; then
+        _lk_tmp="${_lk_path%.lock}.stale$$.lock"
+        rm -rf "$_lk_tmp" 2>/dev/null
+        if mv "$_lk_path" "$_lk_tmp" 2>/dev/null; then
+          if rmdir "$_lk_tmp" 2>/dev/null; then
+            mkdir "$_lk_path" 2>/dev/null && break
+          elif [ ! -e "$_lk_path" ]; then
+            mv "$_lk_tmp" "$_lk_path" 2>/dev/null
+          fi
+        fi
+      fi
+      unset _lk_path _lk_timeout _lk_i _lk_owner _lk_tmp
       return 1
     fi
     _lk_owner=$(cat "$_lk_path/pid" 2>/dev/null)
-    if [ -n "$_lk_owner" ] && [ ! -d "/proc/$_lk_owner" ]; then
-      rm -rf "$_lk_path" 2>/dev/null
+    if [ -n "$_lk_owner" ] && ! lock_owner_alive "$_lk_owner"; then
+      _lock_drop "$_lk_path"
       continue
     fi
     sleep 1
   done
   echo "$$" >"$_lk_path/pid" 2>/dev/null
-  unset _lk_path _lk_timeout _lk_i _lk_owner
+  unset _lk_path _lk_timeout _lk_i _lk_owner _lk_tmp
   return 0
 }
 
@@ -450,8 +488,8 @@ lock_release() { rm -rf "$1" 2>/dev/null; return 0; }
 lock_is_held() {
   [ -d "$1" ] || return 1
   _lh_owner=$(cat "$1/pid" 2>/dev/null)
-  if [ -n "$_lh_owner" ] && [ ! -d "/proc/$_lh_owner" ]; then
-    rm -rf "$1" 2>/dev/null
+  if [ -n "$_lh_owner" ] && ! lock_owner_alive "$_lh_owner"; then
+    _lock_drop "$1"
     unset _lh_owner
     return 1
   fi
@@ -471,11 +509,26 @@ write_cfg() {
     return 1
   }
   _wc_tmp="$CONFIG_FILE.tmp.$$"
-  grep -v "^$1=" "$CONFIG_FILE" 2>/dev/null >"$_wc_tmp"
-  printf '%s=%s\n' "$1" "$2" >>"$_wc_tmp"
-  mv -f "$_wc_tmp" "$CONFIG_FILE" 2>/dev/null
+  # grep exits 1 for "no line left", 2 for a read error: only an error (or a
+  # failed write) must stop the old file from being replaced.
+  _wc_ok=1
+  if [ -f "$CONFIG_FILE" ]; then
+    grep -v "^$1=" "$CONFIG_FILE" 2>/dev/null >"$_wc_tmp"
+    [ $? -le 1 ] || _wc_ok=0
+  else
+    printf '' >"$_wc_tmp" || _wc_ok=0
+  fi
+  [ "$_wc_ok" = 1 ] && { printf '%s=%s\n' "$1" "$2" >>"$_wc_tmp" || _wc_ok=0; }
+  [ "$_wc_ok" = 1 ] && { mv -f "$_wc_tmp" "$CONFIG_FILE" 2>/dev/null || _wc_ok=0; }
+  if [ "$_wc_ok" != 1 ]; then
+    rm -f "$_wc_tmp" 2>/dev/null
+    lock_release "$CONFIG_LOCK"
+    log_warn "config file could not be rewritten, $1 not written"
+    unset _wc_tmp _wc_ok
+    return 1
+  fi
   lock_release "$CONFIG_LOCK"
-  unset _wc_tmp
+  unset _wc_tmp _wc_ok
   return 0
 }
 
@@ -502,28 +555,52 @@ write_stats() {
     return 1
   }
   _ws_tmp="$STATS_FILE.tmp.$$"
+  # Any failed step (a full /data, a read error) leaves the old file as it
+  # is: it must never be replaced by just the new keys - the bootloop
+  # guard's BLOCKED lives here. grep exits 1 for "no line left", 2 for errors.
+  _ws_ok=1
   if [ -f "$STATS_FILE" ]; then
-    cp -f "$STATS_FILE" "$_ws_tmp" 2>/dev/null || : >"$_ws_tmp"
+    cp -f "$STATS_FILE" "$_ws_tmp" 2>/dev/null || _ws_ok=0
   else
-    : >"$_ws_tmp"
+    printf '' >"$_ws_tmp" || _ws_ok=0
   fi
   for _ws_pair in "$@"; do
+    [ "$_ws_ok" = 1 ] || break
     _ws_key="${_ws_pair%%=*}"
     grep -v "^$_ws_key=" "$_ws_tmp" >"$_ws_tmp.n" 2>/dev/null
-    mv -f "$_ws_tmp.n" "$_ws_tmp" 2>/dev/null
-    printf '%s\n' "$_ws_pair" >>"$_ws_tmp"
+    [ $? -le 1 ] || { _ws_ok=0; break; }
+    mv -f "$_ws_tmp.n" "$_ws_tmp" 2>/dev/null || { _ws_ok=0; break; }
+    printf '%s\n' "$_ws_pair" >>"$_ws_tmp" || _ws_ok=0
   done
-  mv -f "$_ws_tmp" "$STATS_FILE" 2>/dev/null
+  [ "$_ws_ok" = 1 ] && { mv -f "$_ws_tmp" "$STATS_FILE" 2>/dev/null || _ws_ok=0; }
+  if [ "$_ws_ok" != 1 ]; then
+    rm -f "$_ws_tmp" "$_ws_tmp.n" 2>/dev/null
+    lock_release "$STATS_LOCK"
+    log_warn "stats file could not be rewritten, dropping: $*"
+    unset _ws_tmp _ws_pair _ws_key _ws_ok
+    return 1
+  fi
   lock_release "$STATS_LOCK"
-  unset _ws_tmp _ws_pair _ws_key
+  unset _ws_tmp _ws_pair _ws_key _ws_ok
   return 0
 }
 
 del_stat() {
   lock_acquire "$STATS_LOCK" 5 || return 1
   _ds_tmp="$STATS_FILE.tmp.$$"
+  [ -f "$STATS_FILE" ] || {
+    lock_release "$STATS_LOCK"
+    unset _ds_tmp
+    return 0
+  }
   grep -v "^$1=" "$STATS_FILE" 2>/dev/null >"$_ds_tmp"
-  mv -f "$_ds_tmp" "$STATS_FILE" 2>/dev/null
+  if [ $? -gt 1 ] || ! mv -f "$_ds_tmp" "$STATS_FILE" 2>/dev/null; then
+    rm -f "$_ds_tmp" 2>/dev/null
+    lock_release "$STATS_LOCK"
+    log_warn "stats file could not be rewritten, $1 not deleted"
+    unset _ds_tmp
+    return 1
+  fi
   lock_release "$STATS_LOCK"
   unset _ds_tmp
   return 0
@@ -541,8 +618,24 @@ read_fail_count() {
 
 write_fail_count() {
   mkdir -p "$DATA_DIR" 2>/dev/null
-  printf '%s\n' "$1" >"$FAIL_FILE" 2>/dev/null
-  return 0
+  # Written aside and moved into place: a write cut short in place leaves an
+  # empty or partial file, which read_fail_count takes as 0 (guard cleared).
+  _wf_tmp="$FAIL_FILE.tmp.$$"
+  if printf '%s\n' "$1" >"$_wf_tmp" 2>/dev/null && mv -f "$_wf_tmp" "$FAIL_FILE" 2>/dev/null; then
+    unset _wf_tmp
+    return 0
+  fi
+  rm -f "$_wf_tmp" 2>/dev/null
+  log_warn "boot fail counter could not be written, kept at $(read_fail_count)"
+  unset _wf_tmp
+  return 1
+}
+
+# guard_blocked - true while the bootloop guard holds injection back: the
+# marker file or the BLOCKED stat. Either is enough, so one dropped write
+# (stats lock busy, full /data) cannot clear the guard.
+guard_blocked() {
+  [ -f "$BLOCK_MARKER" ] || [ "$(read_stat BLOCKED)" = "1" ]
 }
 
 # ── Small utilities ───────────────────────────────────────────────────────────
@@ -605,22 +698,24 @@ wait_for_zygote() { # wait_for_zygote <timeout>
 
 # ── Permissions ───────────────────────────────────────────────────────────────
 # One entry point, branching internally - calling the wrong variant for the
-# running Android version is no longer possible.
+# running Android version is no longer possible. Only the files get 0644: a
+# recursive chmod would leave the live store dir without search permission
+# for every app until the chmod 755 that follows.
 fix_permissions() {
   _fp_dir="$1"
   [ -d "$_fp_dir" ] || return 1
   if [ "$SDK" -ge 34 ]; then
     chown -R system:system "$_fp_dir" 2>/dev/null
     chown root:shell "$_fp_dir" 2>/dev/null
-    chmod -R 644 "$_fp_dir" 2>/dev/null
+    chmod 644 "$_fp_dir"/* 2>/dev/null
     chmod 755 "$_fp_dir" 2>/dev/null
-    touch -t 197001010800 "$_fp_dir"/* 2>/dev/null
+    touch -c -t 197001010800 "$_fp_dir"/* 2>/dev/null
     touch -t 197001010800 "$_fp_dir" 2>/dev/null
   else
     chown -R root:root "$_fp_dir" 2>/dev/null
-    chmod -R 644 "$_fp_dir" 2>/dev/null
+    chmod 644 "$_fp_dir"/* 2>/dev/null
     chmod 755 "$_fp_dir" 2>/dev/null
-    touch -t 200901010800 "$_fp_dir"/* 2>/dev/null
+    touch -c -t 200901010800 "$_fp_dir"/* 2>/dev/null
     touch -t 200901010800 "$_fp_dir" 2>/dev/null
   fi
   unset _fp_dir
@@ -681,14 +776,12 @@ repair_user_cert_dir() {
   return 0
 }
 
-# ── One-time migration from the pre-v3 layout ─────────────────────────────────
+# ── Pre-v3 drop-in dir ────────────────────────────────────────────────────────
+# Any adb shell can write to $LEGACY_CUSTOM_CERT_DIR, so it is never imported,
+# neither here at boot nor by customize.sh at install - that would let anyone
+# with adb add a system-trusted CA. It is only reported, and left alone.
 migrate_legacy() {
   [ -d "$LEGACY_CUSTOM_CERT_DIR" ] || return 0
-  mkdir -p "$CUSTOM_CERT_DIR" 2>/dev/null
-  if dir_has_files "$LEGACY_CUSTOM_CERT_DIR"; then
-    cp -f "$LEGACY_CUSTOM_CERT_DIR"/* "$CUSTOM_CERT_DIR"/ 2>/dev/null
-    log_warn "Migrated custom certs $LEGACY_CUSTOM_CERT_DIR -> $CUSTOM_CERT_DIR"
-  fi
-  rm -rf "$LEGACY_CUSTOM_CERT_DIR" 2>/dev/null
+  log_warn "$LEGACY_CUSTOM_CERT_DIR exists - not imported (any adb shell can write there); put custom certificates in $CUSTOM_CERT_DIR as root"
   return 0
 }

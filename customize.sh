@@ -53,13 +53,13 @@ on_install() {
   # shell could write to, i.e. anyone with adb could add a *system* trusted CA.
   chmod 700 "$DATA_DIR" "$CUSTOM_CERT_DIR"
 
-  # ── Migrate certificates from the old drop-in location ────────────────────
+  # ── The old drop-in location is never imported ────────────────────────────
+  # Any adb shell can write to it: an adb user could plant a certificate
+  # there before an update and have it trusted as a system CA. It is only
+  # reported, and left alone.
   if [ -d "$LEGACY_CERT_DIR" ]; then
-    if [ -n "$(ls -A "$LEGACY_CERT_DIR" 2>/dev/null)" ]; then
-      ui_print "- Migrating custom certs from $LEGACY_CERT_DIR"
-      cp -f "$LEGACY_CERT_DIR"/* "$CUSTOM_CERT_DIR"/ 2>/dev/null
-    fi
-    rm -rf "$LEGACY_CERT_DIR"
+    ui_print "! $LEGACY_CERT_DIR is not imported (any adb shell can write there)"
+    ui_print "  Copy custom certificates into $CUSTOM_CERT_DIR as root"
   fi
 
   # ── Config: keep the user's settings across updates ───────────────────────
@@ -83,7 +83,7 @@ EOF
 EOF
 
   [ -f "$EXCLUDE_SUBJ_FILE" ] || cat >"$EXCLUDE_SUBJ_FILE" <<'EOF'
-# One substring per line, matched against the certificate body.
+# One grep basic regex per line (plain text matches as a substring), searched in the certificate body.
 # Only user/custom certificates are scanned. Lines starting with # are ignored.
 Guard Personal Intermediate
 EOF
@@ -101,6 +101,8 @@ BLOCKED=0
 EOF
 
   echo "0" >"$FAIL_FILE"
+  # The bootloop guard's marker goes with the counter (see post-fs-data.sh).
+  rm -f "$DATA_DIR/blocked" 2>/dev/null
   rm -rf "$LOCK_DIR"/*.lock 2>/dev/null
   rm -rf /mnt/tuc_instaler /mnt/tuc_stage 2>/dev/null
 

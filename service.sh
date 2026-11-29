@@ -257,8 +257,9 @@ poll_loop() {
       log_info "Poll: change detected in the certificate store"
       do_live_sync
       log_rotate
-      _cur=$(poll_fingerprint)
     fi
+    # The fingerprint from before the sync: a change made while it ran
+    # differs from it and is synced at the next poll.
     _last=$_cur
   done
 }
@@ -357,6 +358,13 @@ cmd_watch_stop() {
 # ── UI commands ───────────────────────────────────────────────────────────────
 cmd_force_inject() {
   log_sep "Force inject (from UI)"
+  # Serialised with Live Sync: both rebuild the stage, and one run's pass that
+  # removes unstaged certs from the store would hit the other's half-built one.
+  if ! lock_acquire "$SYNC_LOCK" 20; then
+    log_error "Force inject skipped - a sync is still running"
+    echo "rc=1"
+    return 1
+  fi
   _store=$(trust_store_dir)
   if is_mounted "$_store"; then
     sync_store
@@ -370,8 +378,10 @@ cmd_force_inject() {
     inject_full
     _rc=$?
   fi
+  lock_release "$SYNC_LOCK"
   if [ "$_rc" -eq 0 ]; then
-    write_fail_count 0
+    write_fail_count 0 || log_warn "Boot fail counter could not be reset"
+    rm -f "$BLOCK_MARKER" 2>/dev/null
     write_stats "BLOCKED=0"
     log_info "Force inject complete"
   else
@@ -403,8 +413,18 @@ cmd_sync() {
 }
 
 cmd_reset_fail() {
-  write_fail_count 0
+  if ! write_fail_count 0; then
+    log_error "Boot fail counter could not be reset from the UI (still $(read_fail_count))"
+    echo "rc=1"
+    return 1
+  fi
+  rm -f "$BLOCK_MARKER" 2>/dev/null
   write_stats "BLOCKED=0"
+  if guard_blocked; then
+    log_error "Boot fail counter reset, but the bootloop guard is still active (marker or BLOCKED stat could not be cleared)"
+    echo "rc=1"
+    return 1
+  fi
   log_info "Boot fail counter reset from the UI"
   echo "rc=0"
 }
@@ -457,6 +477,13 @@ cmd_config() {
   return 0
 }
 
+# cert_is_excluded <file> <store> - dropped by a rule: not in the store and
+# matched by the rules themselves. The stage is not read: a sync may be
+# rebuilding it, and it is older than a certificate added since the last sync.
+cert_is_excluded() {
+  [ ! -f "$2/${1##*/}" ] && cert_excluded "$1"
+}
+
 cmd_status() {
   _store=$(trust_store_dir)
 
@@ -468,7 +495,7 @@ cmd_status() {
     for _f in "$USER_CERT_DIR"/*; do
       [ -f "$_f" ] || continue
       _users=$((_users + 1))
-      if [ -d "$CERT_STAGE" ] && [ ! -f "$CERT_STAGE/${_f##*/}" ]; then
+      if cert_is_excluded "$_f" "$_store"; then
         _excluded=$((_excluded + 1))
         continue
       fi
@@ -490,7 +517,7 @@ cmd_status() {
     for _f in "$CUSTOM_CERT_DIR"/*; do
       [ -f "$_f" ] || continue
       _cust=$((_cust + 1))
-      if [ -d "$CERT_STAGE" ] && [ ! -f "$CERT_STAGE/${_f##*/}" ]; then
+      if cert_is_excluded "$_f" "$_store"; then
         _cexcluded=$((_cexcluded + 1))
         continue
       fi
@@ -517,7 +544,12 @@ cmd_status() {
   printf 'MOUNTED=%s\n' "$(is_mounted "$_store" && echo 1 || echo 0)"
   printf 'STORE_CERTS=%s\n' "$(count_files "$_store")"
   printf 'BASE_CERTS=%s\n' "$(count_files "$BASE_CERT_DIR")"
-  printf 'STAGE_CERTS=%s\n' "$(count_files "$CERT_STAGE")"
+  # Empty while a live sync owns the lock: the stage is being rebuilt. Only
+  # the owner is checked; a dead owner's lock is left to the lock code.
+  _stage_n=$(count_files "$CERT_STAGE")
+  _sp=$(read_pid_file "$SYNC_LOCK/pid")
+  [ "$_sp" -gt 0 ] && lock_owner_alive "$_sp" && _stage_n=""
+  printf 'STAGE_CERTS=%s\n' "$_stage_n"
   printf 'USER_CERTS=%s\n' "$_users"
   printf 'USER_TRUSTED=%s\n' "$_trusted"
   printf 'USER_EXCLUDED=%s\n' "$_excluded"
@@ -529,7 +561,7 @@ cmd_status() {
   printf 'CUSTOM_DIR=%s\n' "$CUSTOM_CERT_DIR"
   printf 'FAIL=%s\n' "$(read_fail_count)"
   printf 'FAIL_LIMIT=%s\n' "$FAIL_LIMIT"
-  printf 'BLOCKED=%s\n' "$(read_stat BLOCKED)"
+  printf 'BLOCKED=%s\n' "$(guard_blocked && echo 1 || echo 0)"
   printf 'INJECT_OK=%s\n' "$(read_stat INJECT_OK)"
   printf 'LAST_INJECT=%s\n' "$(read_stat LAST_INJECT)"
   printf 'LIVE_SYNC=%s\n' "$(read_cfg LIVE_SYNC)"
@@ -572,7 +604,7 @@ cmd_certs() {
       _base="${_f##*/}"
       if [ -f "$_store/$_base" ]; then
         _t=1
-      elif [ -d "$CERT_STAGE" ] && [ ! -f "$CERT_STAGE/$_base" ]; then
+      elif cert_is_excluded "$_f" "$_store"; then
         _t=x
       else
         _t=0
@@ -604,7 +636,7 @@ cmd_log() {
 }
 
 cmd_clear_log() {
-  : >"$LOG_FILE" 2>/dev/null
+  printf '' >"$LOG_FILE" 2>/dev/null
   log_info "Log cleared from the UI"
   echo "rc=0"
 }
@@ -619,31 +651,51 @@ boot_flow() {
   repair_user_cert_dir
   write_stats "BOOT_STAGE=service"
 
-  _z=$(wait_for_zygote 60)
-  log_info "Zygote ready after ${_z}s"
+  if _z=$(wait_for_zygote 60); then
+    log_info "Zygote ready after ${_z}s"
+  else
+    log_warn "Zygote not seen after ${_z}s - continuing"
+  fi
 
   # Android >= 14: the injection deferred by post-fs-data.sh happens here.
   # This block MUST run before the LIVE_SYNC check below - in v2 the early
   # `exit 0` for a disabled Live Sync also skipped the injection entirely.
   if [ "$SDK" -ge 34 ]; then
-    if [ "$(read_stat BLOCKED)" = "1" ]; then
+    if guard_blocked; then
       log_error "Deferred inject skipped - bootloop guard is active"
     else
+      # Serialised with a sync or Force Inject started meanwhile (a root CLI
+      # call). Never skipped for the lock: still held after the wait, the
+      # inject runs without it.
+      _bl=0
+      if lock_acquire "$SYNC_LOCK" 20; then
+        _bl=1
+      else
+        log_warn "Sync lock still held after 20 s - deferred inject runs without it"
+      fi
       if inject_high; then
         log_info "Deferred inject complete"
       else
         log_error "Deferred inject failed"
       fi
+      [ "$_bl" = 1 ] && [ "$(read_pid_file "$SYNC_LOCK/pid")" = "$$" ] && lock_release "$SYNC_LOCK"
     fi
     del_stat DEFERRED
   fi
 
   # Reaching late_start with a booted system is the only honest signal that the
-  # current injection did not put the device into a bootloop.
+  # current injection did not put the device into a bootloop. A boot that the
+  # guard blocked injected nothing, so it proves nothing: the counter stays
+  # until it is reset by hand.
   if wait_for_prop sys.boot_completed 1 180; then
     sleep "$SETTLE_SECONDS"
-    write_fail_count 0
-    log_info "Boot completed - fail counter reset"
+    if guard_blocked; then
+      log_warn "Boot completed with the bootloop guard active - fail counter left at $(read_fail_count) until it is reset"
+    elif write_fail_count 0; then
+      log_info "Boot completed - fail counter reset"
+    else
+      log_warn "Boot completed, but the fail counter could not be reset (still $(read_fail_count))"
+    fi
   else
     log_warn "sys.boot_completed never turned 1 - fail counter left at $(read_fail_count)"
   fi
