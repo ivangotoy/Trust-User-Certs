@@ -279,6 +279,33 @@ EOF
     }
     build_step ok
     build_step failed
+    # link_step <case>: the build leaves a link in .ci-out (or .ci-out itself is one); root must
+    # neither write through it nor read through it into the release text (5c0a1d7)
+    link_step() {
+        _b="$BW/link-$1"; mkdir -p "$_b/.forgejo"
+        cp "$TUC_REPO/.forgejo/module-ci.sh" "$_b/.forgejo/"
+        printf 'victim\n' > "$BW/victim-$1"; printf 'private-line\n' > "$BW/secret-$1"
+        case "$1" in
+            desc) _plant="ln -s '$BW/victim-$1' \"\$OUT/desc\"" ;;
+            upstream-desc) _plant="ln -s '$BW/secret-$1' \"\$OUT/upstream-desc\"" ;;
+            out) _plant="mv \"\$OUT\" \"\$OUT.real\" && ln -s \"\$OUT.real\" \"\$OUT\"" ;;
+        esac
+        printf 'build() { echo zip > "$OUT/module.zip"; %s; }\n' "$_plant" > "$_b/.forgejo/module-ci.conf"
+        (cd "$_b" && git init -q && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm t) > /dev/null 2>&1
+        _rc=0
+        (cd "$_b" && env PATH="$BW/bin:$PATH" SETPRIV_LOG="$_b/setpriv.log" SERVER_URL=https://forge.invalid \
+            REPOSITORY=owner/repo BASE_SHA="$(git rev-parse HEAD)" bash .forgejo/module-ci.sh build "$_b") > "$_b/out.log" 2>&1 || _rc=$?
+        _desc=$(cat "$_b/.ci-out/desc" "$_b/.ci-out.real/desc" 2>/dev/null)
+        if [ "$_rc" != 0 ] && grep -q 'is not a' "$_b/out.log" && [ "$(cat "$BW/victim-$1")" = victim ] \
+            && [ "$_desc" != private-line ]; then
+            ok "module-ci.sh build step: a link in .ci-out ($1) stops the build, nothing read or written through it"
+        else
+            ko "module-ci.sh build step link $1 (rc=$_rc, victim: $(cat "$BW/victim-$1"), desc: $_desc): $(tail -n 1 "$_b/out.log")"
+        fi
+    }
+    link_step desc
+    link_step upstream-desc
+    link_step out
 fi
 
 # the job builds the dispatched commit even when main has moved since: the steps whose run text
