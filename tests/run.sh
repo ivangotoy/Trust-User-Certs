@@ -289,6 +289,8 @@ EOF
             desc) _plant="ln -s '$BW/victim-$1' \"\$OUT/desc\"" ;;
             upstream-desc) _plant="ln -s '$BW/secret-$1' \"\$OUT/upstream-desc\"" ;;
             out) _plant="mv \"\$OUT\" \"\$OUT.real\" && ln -s \"\$OUT.real\" \"\$OUT\"" ;;
+            hardlink-desc) _plant="ln '$BW/victim-$1' \"\$OUT/desc\"" ;;
+            hardlink-upstream-desc) _plant="ln '$BW/secret-$1' \"\$OUT/upstream-desc\"" ;;
         esac
         printf 'build() { echo zip > "$OUT/module.zip"; %s; }\n' "$_plant" > "$_b/.forgejo/module-ci.conf"
         (cd "$_b" && git init -q && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm t) > /dev/null 2>&1
@@ -306,6 +308,8 @@ EOF
     link_step desc
     link_step upstream-desc
     link_step out
+    link_step hardlink-desc
+    link_step hardlink-upstream-desc
 fi
 
 # the job builds the dispatched commit even when main has moved since: the steps whose run text
