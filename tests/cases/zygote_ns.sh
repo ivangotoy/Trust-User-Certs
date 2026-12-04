@@ -172,3 +172,38 @@ test_ns_lists_without_awk_match() {
   assert_eq "$b" "$a" "shell fallback gives the same namespaces"
   assert_eq "$a" "1 3052 5000 5001 " "namespaces"
 }
+
+# The staging tmpfs propagates into init and zygote64 when it is mounted (seen
+# on the phone). An inject that fails after that point must release it there
+# too, not only in its own namespace.
+staging_propagates() {
+  blocked_boot_34
+  TUC_MOUNT_PROPAGATE="$TUC_ROOT/proc/1/mountinfo $TUC_ROOT/proc/3052/mountinfo"
+  export TUC_MOUNT_PROPAGATE
+}
+
+test_failed_copy_releases_the_staging_mount_everywhere() {
+  staging_propagates
+  TUC_CP_FAIL_DEST=tuc_stage TUC_CP_FAIL_MODE=partial
+  export TUC_CP_FAIL_DEST TUC_CP_FAIL_MODE
+  out=$(run_mod service.sh --force-inject)
+  unset TUC_CP_FAIL_DEST TUC_CP_FAIL_MODE
+  assert_eq "$out" "rc=1" "force inject rc"
+  for p in 1 3052; do
+    assert_no_grep " $TUC_ROOT/mnt/tuc_stage " "$TUC_ROOT/proc/$p/mountinfo" "staging mount left in pid $p"
+  done
+  assert_no_grep " $TUC_ROOT/mnt/tuc_stage " "$TUC_MOUNTS" "staging mount left"
+}
+
+test_failed_bind_releases_the_staging_mount_everywhere() {
+  staging_propagates
+  TUC_MOUNT_FAIL=bind
+  export TUC_MOUNT_FAIL
+  out=$(run_mod service.sh --force-inject)
+  unset TUC_MOUNT_FAIL
+  assert_eq "$out" "rc=1" "force inject rc"
+  for p in 1 3052; do
+    assert_no_grep " $TUC_ROOT/mnt/tuc_stage " "$TUC_ROOT/proc/$p/mountinfo" "staging mount left in pid $p"
+  done
+  assert_no_grep " $TUC_ROOT/mnt/tuc_stage " "$TUC_MOUNTS" "staging mount left"
+}

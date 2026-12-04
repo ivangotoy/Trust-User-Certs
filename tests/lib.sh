@@ -38,6 +38,7 @@ EOF
   # A tmpfs mount empties the target (its old files move aside); a bind
   # mount makes the target show the source's files. TUC_MOUNT_FAIL=all fails
   # every mount, =bind every bind, =mode every mount with -o mode=...
+  # TUC_MOUNT_PROPAGATE=<mountinfo files> adds each new mount to those files.
   cat >"$TUC_STUBS/mount" <<'EOF'
 #!/bin/sh
 printf 'mount %s\n' "$*" >>"$TUC_CALLS"
@@ -61,6 +62,10 @@ if [ "$kind" = bind ]; then
   for f in "$src"/*; do [ -e "$f" ] && "$TUC_REAL_CP" -p "$f" "$dst/"; done
 fi
 printf '%s %s %s rw 0 0 #%s\n' "$kind" "$dst" "$kind" "$n" >>"$TUC_MOUNTS"
+# shared propagation: the mount shows in these fake namespaces too
+for f in ${TUC_MOUNT_PROPAGATE:-}; do
+  printf '1 1 0:1 / %s rw - %s %s rw\n' "$dst" "$kind" "$kind" >>"$f"
+done
 exit 0
 EOF
   # umount [-l] <dir>: pops the last mount on <dir> and restores what it hid.
@@ -219,7 +224,7 @@ new_device() {
   : >"$TUC_CALLS"
   TUC_SDK="${1:-33}"
   export TUC_ROOT TUC_MOUNTS TUC_CALLS TUC_SDK TUC_REAL_CP TUC_REAL_CHMOD TUC_REAL_GREP
-  unset TUC_CP_FAIL_DEST TUC_CP_FAIL_MODE TUC_CP_FAIL_SRC TUC_GREP_FAIL TUC_MOUNT_FAIL TUC_BOOT_COMPLETED
+  unset TUC_CP_FAIL_DEST TUC_CP_FAIL_MODE TUC_CP_FAIL_SRC TUC_GREP_FAIL TUC_MOUNT_FAIL TUC_MOUNT_PROPAGATE TUC_BOOT_COMPLETED
   "$TUC_REAL_CP" "$TUC_REPO/post-fs-data.sh" "$TUC_REPO/service.sh" "$TUC_REPO/module.prop" "$TUC_MOD/"
   "$TUC_REAL_CP" "$TUC_REPO/sh/inject.sh" "$TUC_MOD/sh/"
   cat >"$TUC_MOD/sh/common.sh" <<EOF

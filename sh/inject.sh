@@ -581,8 +581,7 @@ inject_high() {
 
   if ! _ih_bad=$(store_fill "$TEMP_MOUNT"); then
     log_error "New certificate set incomplete: $_ih_bad (is the tmpfs full?) - the trust store is left as it is"
-    umount "$TEMP_MOUNT" 2>/dev/null
-    rmdir "$TEMP_MOUNT" 2>/dev/null
+    release_temp_mount
     write_stats "INJECT_OK=0"
     unset _ih_ver _ih_cand _ih_bad
     return 1
@@ -598,8 +597,7 @@ inject_high() {
     log_debug "bind ok: $APEX_CONSCRYPT_DIR"
   else
     log_error "bind FAILED: $APEX_CONSCRYPT_DIR - the stock trust store is in place"
-    umount "$TEMP_MOUNT" 2>/dev/null
-    rmdir "$TEMP_MOUNT" 2>/dev/null
+    release_temp_mount
     write_stats "INJECT_OK=0"
     unset _ih_ver _ih_cand _ih_bad
     return 1
