@@ -47,6 +47,8 @@ SYSTEM_CERT_DIR="/system/etc/security/cacerts"
 APEX_CONSCRYPT_DIR="/apex/com.android.conscrypt/cacerts"
 
 TEMP_MOUNT="/mnt/tuc_stage"
+# The process tree read for the zygote / app namespaces (tests point it elsewhere).
+PROC_DIR="/proc"
 
 CR=$(printf '\r')
 
@@ -246,6 +248,205 @@ log_tools() {
 }
 
 # ── Pure-shell replacements for tools that may be missing ────────────────────
+# zygote_pids - the app zygotes: processes whose argv0 is exactly zygote or
+# zygote64. Not by name: on HyperOS zygote64's comm is "main", and a pgrep for
+# "zygote" finds only webview_zygote and per-app zygotes there. One grep over
+# all command lines, then the few candidates are checked exactly.
+zygote_pids() {
+  for _zp_f in $(grep -l -s '^zygote' "$PROC_DIR"/[0-9]*/cmdline 2>/dev/null); do
+    _zp_a=$(tr '\000' '\n' <"$_zp_f" 2>/dev/null | head -n 1)
+    case "$_zp_a" in
+      zygote | zygote64)
+        _zp_p="${_zp_f%/cmdline}"
+        printf '%s\n' "${_zp_p##*/}"
+        ;;
+    esac
+  done
+  unset _zp_f _zp_a _zp_p
+  return 0
+}
+
+# ns_pids - one pid for every mount namespace that must see the overlay:
+# init's, the zygotes' and those of the processes they forked (apps started
+# before an inject keep their own). usap processes share zygote's namespace,
+# so the list is reduced to one pid per namespace: a bind made once per pid
+# stacked four mounts in zygote64's.
+ns_pids() {
+  # shellcheck disable=SC2046 # the pid list is split on purpose
+  ns_unique $(ns_pids_all)
+}
+
+# ns_pids_all - init, the zygotes and every process they forked. The parent
+# pid is the field after the comm in /proc/<pid>/stat; read is a builtin, so
+# this forks nothing per pid.
+ns_pids_all() {
+  _np_z=" $(zygote_pids | tr '\n' ' ') "
+  printf '1\n'
+  for _np_p in $_np_z; do printf '%s\n' "$_np_p"; done
+  case "$_np_z" in
+    *[0-9]*) ;;
+    *)
+      unset _np_z _np_p
+      return 0
+      ;;
+  esac
+  # One cat and one awk for all of /proc: the shell loop below took 3 s in
+  # mksh (the WebUI's shell). A stat line starts with the pid; the comm in
+  # parentheses can hold spaces, so the fields are taken after its ")".
+  # cat goes on past a process that exited meanwhile.
+  if [ -n "$CMD_AWK" ]; then
+    cat "$PROC_DIR"/[0-9]*/stat 2>/dev/null | $CMD_AWK -v z="$_np_z" '
+      { s = $0; sub(/^.*\) /, "", s); split(s, f, " ")
+        if (index(z, " " f[2] " ")) print $1 }'
+    unset _np_z _np_p
+    return 0
+  fi
+  for _np_d in "$PROC_DIR"/[0-9]*; do
+    { read -r _np_s <"$_np_d/stat"; } 2>/dev/null || continue
+    _np_s="${_np_s##*) }"
+    _np_s="${_np_s#* }"
+    _np_s="${_np_s%% *}"
+    case "$_np_z" in
+      *" $_np_s "*) printf '%s\n' "${_np_d##*/}" ;;
+    esac
+  done
+  unset _np_z _np_p _np_d _np_s
+  return 0
+}
+
+# ns_unique <pid>... - the first given pid of each mount namespace, order
+# kept. One ls -l reads every /proc/<pid>/ns/mnt link (mnt:[inode]); a pid
+# that is gone has no line and is dropped. Without any answer from ls the
+# pids are returned as given.
+ns_unique() {
+  _nq_f=""
+  for _nq_p in "$@"; do _nq_f="$_nq_f $PROC_DIR/$_nq_p/ns/mnt"; done
+  [ -n "$_nq_f" ] || return 0
+  # shellcheck disable=SC2086 # the list is split on purpose
+  _nq_l=$(ls -l $_nq_f 2>/dev/null)
+  if [ -z "$_nq_l" ]; then
+    printf '%s\n' "$@"
+    unset _nq_f _nq_p _nq_l
+    return 0
+  fi
+  # One awk: matching the pids against the ls text in the shell took 20 s in
+  # mksh. Fields of a link line: ... <path> -> mnt:[inode]. ls sorts by name,
+  # so the given order (init, the zygotes first) is kept from the argument
+  # list: a usap pid as the namespace's representative may soon leave it.
+  if [ -n "$CMD_AWK" ]; then
+    printf '%s\n' "$_nq_l" | $CMD_AWK -v want="$*" '
+      NF >= 3 && $(NF - 1) == "->" {
+        p = $(NF - 2); sub(/\/ns\/mnt$/, "", p); sub(/.*\//, "", p); ino[p] = $NF }
+      END { n = split(want, w, " ")
+        for (i = 1; i <= n; i++) {
+          p = w[i]
+          if (!(p in ino) || (ino[p] in seen)) continue
+          seen[ino[p]] = 1; print p } }'
+    unset _nq_f _nq_p _nq_l
+    return 0
+  fi
+  _nq_nl='
+'
+  _nq_seen=" "
+  for _nq_p in "$@"; do
+    case "$_nq_l" in
+      *" $PROC_DIR/$_nq_p/ns/mnt -> "*) ;;
+      *) continue ;;
+    esac
+    _nq_t="${_nq_l#*" $PROC_DIR/$_nq_p/ns/mnt -> "}"
+    _nq_t="${_nq_t%%"$_nq_nl"*}"
+    case "$_nq_seen" in
+      *" $_nq_t "*) ;;
+      *)
+        _nq_seen="$_nq_seen$_nq_t "
+        printf '%s\n' "$_nq_p"
+        ;;
+    esac
+  done
+  unset _nq_f _nq_p _nq_l _nq_nl _nq_seen _nq_t
+  return 0
+}
+
+# Namespace work runs NS_JOBS jobs at a time: each job is a few execs and
+# one by one ~130 namespaces took ~20 s on the phone.
+NS_JOBS=8
+
+# ns_run <result file> <pids> <command> [args] - runs "<command> <pid> [args]"
+# for each pid, NS_JOBS at a time, and writes "<pid> <rc>" lines to the file.
+# It waits only for its own jobs: the watcher's inotifyd is a child of the
+# same shell and never ends.
+ns_run() {
+  _nr_out="$1"
+  _nr_pids="$2"
+  shift 2
+  mkdir -p "${_nr_out%/*}" 2>/dev/null
+  : >"$_nr_out"
+  _nr_jobs=""
+  _nr_n=0
+  for _nr_p in $_nr_pids; do
+    (
+      _nr_c="$1"
+      shift
+      "$_nr_c" "$_nr_p" "$@"
+      printf '%s %s\n' "$_nr_p" "$?" >>"$_nr_out"
+    ) &
+    _nr_jobs="$_nr_jobs $!"
+    _nr_n=$((_nr_n + 1))
+    if [ "$_nr_n" -ge "$NS_JOBS" ]; then
+      # shellcheck disable=SC2086 # the pid list is split on purpose
+      wait $_nr_jobs
+      _nr_jobs=""
+      _nr_n=0
+    fi
+  done
+  # shellcheck disable=SC2086
+  [ -n "$_nr_jobs" ] && wait $_nr_jobs
+  unset _nr_out _nr_pids _nr_jobs _nr_n _nr_p
+  return 0
+}
+
+# ns_has_mount <pid> <dir> - <dir> is a mount point in that process's namespace.
+ns_has_mount() { grep -q " $2 " "$PROC_DIR/$1/mountinfo" 2>/dev/null; }
+
+# pids_with_stacked_mount <dir> <pid>... - those with more than one mount on
+# <dir>: one grep -c over all their mountinfo files.
+pids_with_stacked_mount() {
+  _ps_d="$1"
+  shift
+  _ps_files=""
+  for _ps_p in "$@"; do _ps_files="$_ps_files $PROC_DIR/$_ps_p/mountinfo"; done
+  if [ -n "$_ps_files" ]; then
+    # shellcheck disable=SC2086 # the list is split on purpose
+    grep -c -s -F -e " $_ps_d " $_ps_files /dev/null 2>/dev/null |
+      while IFS= read -r _ps_l; do
+        [ "${_ps_l##*:}" -gt 1 ] 2>/dev/null || continue
+        _ps_l="${_ps_l%:*}"
+        _ps_l="${_ps_l%/mountinfo}"
+        printf '%s\n' "${_ps_l##*/}"
+      done
+  fi
+  unset _ps_d _ps_files _ps_p
+  return 0
+}
+
+# pids_with_mount <dir> <pid>... - those of the pids with <dir> as a mount
+# point: one grep for all of them (a grep per pid cost seconds with ~130 apps).
+pids_with_mount() {
+  _pm_d="$1"
+  shift
+  _pm_files=""
+  for _pm_p in "$@"; do _pm_files="$_pm_files $PROC_DIR/$_pm_p/mountinfo"; done
+  if [ -n "$_pm_files" ]; then
+    # shellcheck disable=SC2086 # the list is split on purpose
+    for _pm_f in $(grep -l -s -F -e " $_pm_d " $_pm_files 2>/dev/null); do
+      _pm_f="${_pm_f%/mountinfo}"
+      printf '%s\n' "${_pm_f##*/}"
+    done
+  fi
+  unset _pm_d _pm_files _pm_p _pm_f
+  return 0
+}
+
 # list_pids_by_name <substring> - pgrep, or /proc walked by hand.
 list_pids_by_name() {
   if [ -n "$CMD_PGREP" ]; then
@@ -254,7 +455,7 @@ list_pids_by_name() {
   fi
   for _lp_d in /proc/[0-9]*; do
     [ -r "$_lp_d/comm" ] || continue
-    read -r _lp_c <"$_lp_d/comm" 2>/dev/null || continue
+    { read -r _lp_c <"$_lp_d/comm"; } 2>/dev/null || continue
     case "$_lp_c" in
       *"$1"*) printf '%s\n' "${_lp_d#/proc/}" ;;
     esac
@@ -307,7 +508,7 @@ file_size() {
 pid_alive() {
   case "$1" in '' | 0 | *[!0-9]*) return 1 ;; esac
   [ -r "/proc/$1/stat" ] || return 1
-  read -r _pa_st <"/proc/$1/stat" 2>/dev/null || return 1
+  { read -r _pa_st <"/proc/$1/stat"; } 2>/dev/null || return 1
   _pa_st="${_pa_st##*) }"
   case "$_pa_st" in
     Z* | X* | '')
@@ -338,7 +539,7 @@ read_pid_file() {
 
 # uptime_s - whole seconds since boot, builtins only (no date spawn).
 uptime_s() {
-  read -r _up _ </proc/uptime 2>/dev/null
+  { read -r _up _ </proc/uptime; } 2>/dev/null
   UPTIME_S="${_up%%.*}"
   case "$UPTIME_S" in '' | *[!0-9]*) UPTIME_S=0 ;; esac
   unset _up

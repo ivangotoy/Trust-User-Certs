@@ -104,7 +104,7 @@ At the `post-fs-data` stage a tmpfs is mounted over `/system/etc/security/cacert
 The system certificate store moved into the APEX Conscrypt module at `/apex/com.android.conscrypt/cacerts`. Bind mounting during `post-fs-data` is unreliable because the APEX is mounted but not yet finalised. Instead:
 
 1. `post-fs-data.sh` records `DEFERRED=1` and exits
-2. `service.sh` waits for zygote, tears down any previous overlay, then bind mounts the merged set over the APEX path, the versioned APEX path, and the mount namespaces of init and zygote
+2. `service.sh` waits for zygote, tears down any previous overlay, then bind mounts the merged set over the APEX path, the versioned APEX path, and the mount namespaces of init, zygote and every app already running (zygote is found by its command line, since on some ROMs its process name is `main`)
 
 The deferred injection runs **before** the Live Sync check, so turning Live Sync off never disables certificate injection.
 
@@ -112,7 +112,7 @@ The certificate set is rebuilt from `base_certs` - a snapshot of the OS trust st
 
 ### Verification
 
-Every inject and sync checks that the live store holds at least the staged set and that every user and custom certificate actually reached it:
+Every inject and sync checks that the live store holds at least the staged set and that every user and custom certificate actually reached it. On Android 14+ it also checks that zygote, which every app is started from, sees the overlay; if not, verification fails and Force Inject rebuilds it:
 
 ```
 Verify OK - 151 certs live, 1/1 user certs trusted, 1/1 custom certs trusted
@@ -285,6 +285,12 @@ Removing the module takes effect at the next reboot: the root manager removes it
 
 ---
 
+## Tests
+
+`sh tests/run.sh` in the repository checks the module scripts (`sh -n`, and `mksh -n` / `toybox sh -n` when installed) and runs behaviour tests against stubbed device tools in a scratch directory. No device and no root are needed; nothing outside the scratch directory is touched. The `tests/` folder is not part of the module zip.
+
+---
+
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md).
@@ -294,6 +300,8 @@ See [CHANGELOG.md](CHANGELOG.md).
 ## Credits
 
 Inspired by and initially based on [AlwaysTrustUserCerts](https://github.com/NVISOsecurity/AlwaysTrustUserCerts). Rewritten and significantly improved.
+
+Hardening fixes (bootloop guard, safe staging, locking) and the test suite by [Ivan Angelov](https://github.com/ivangotoy).
 
 ---
 

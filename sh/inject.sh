@@ -364,17 +364,28 @@ verify_inject() {
   _vi_ctext=""
   [ "$_vi_cust" -gt 0 ] && _vi_ctext=", $_vi_cfound/$_vi_cust custom certs trusted"
 
-  if [ "$_vi_want" -gt 0 ] && [ "$_vi_have" -ge "$_vi_want" ] &&
+  # Android 14+: apps are forked from the zygotes, so the overlay must be a
+  # mount point in their namespaces too. The caller's namespace alone proves
+  # nothing: a bind that missed zygote64 still looked like "Verify OK" here.
+  _vi_zmiss=""
+  if [ "$SDK" -ge 34 ]; then
+    for _vi_z in $(zygote_pids); do
+      ns_has_mount "$_vi_z" "$APEX_CONSCRYPT_DIR" || _vi_zmiss="$_vi_zmiss $_vi_z"
+    done
+    [ -n "$_vi_zmiss" ] && _vi_ctext="$_vi_ctext, no overlay in zygote pid$_vi_zmiss"
+  fi
+
+  if [ "$_vi_want" -gt 0 ] && [ "$_vi_have" -ge "$_vi_want" ] && [ -z "$_vi_zmiss" ] &&
     [ "$_vi_found" -eq "$_vi_users" ] && [ "$_vi_cfound" -eq "$_vi_cust" ]; then
     log_info "Verify OK - $_vi_have certs live, $_vi_found/$_vi_users user certs trusted$_vi_ctext"
     write_stats "INJECT_OK=1" "INJECT_COUNT=$_vi_have" "LAST_INJECT=$(date +%s)"
-    unset _vi_store _vi_want _vi_have _vi_users _vi_found _vi_f _vi_cust _vi_cfound _vi_ctext
+    unset _vi_store _vi_want _vi_have _vi_users _vi_found _vi_f _vi_cust _vi_cfound _vi_ctext _vi_z _vi_zmiss
     return 0
   fi
 
   log_error "Verify FAILED - staged $_vi_want, live $_vi_have, user certs trusted $_vi_found/$_vi_users$_vi_ctext"
   write_stats "INJECT_OK=0" "INJECT_COUNT=$_vi_have" "LAST_INJECT=$(date +%s)"
-  unset _vi_store _vi_want _vi_have _vi_users _vi_found _vi_f _vi_cust _vi_cfound _vi_ctext
+  unset _vi_store _vi_want _vi_have _vi_users _vi_found _vi_f _vi_cust _vi_cfound _vi_ctext _vi_z _vi_zmiss
   return 1
 }
 
@@ -443,18 +454,89 @@ unmount_apex_overlay() {
       _ua_i=$((_ua_i + 1))
     done
   fi
-  # Drop stale binds inside the zygote / init namespaces too, otherwise every
-  # re-inject stacks another mount on top of the previous one.
+  # Drop stale binds inside the init, zygote and app namespaces too,
+  # otherwise every re-inject stacks another mount on top of the previous one.
+  # One nsenter per namespace that has one of them, NS_JOBS at a time.
   if [ -n "$CMD_NSENTER" ]; then
-    for _ua_pid in 1 $(list_pids_by_name zygote); do
-      [ -d "/proc/$_ua_pid" ] || continue
-      $CMD_NSENTER --mount="/proc/$_ua_pid/ns/mnt" -- umount "$APEX_CONSCRYPT_DIR" 2>/dev/null
-      [ -n "$_ua_ver" ] &&
-        $CMD_NSENTER --mount="/proc/$_ua_pid/ns/mnt" -- umount "$_ua_ver/cacerts" 2>/dev/null
-    done
+    _ua_ns=$(ns_pids)
+    _ua_vd=""
+    [ -n "$_ua_ver" ] && _ua_vd="$_ua_ver/cacerts"
+    # shellcheck disable=SC2086 # pid lists are split on purpose
+    _ua_todo=" $(pids_with_mount "$APEX_CONSCRYPT_DIR" $_ua_ns | tr '\n' ' ') "
+    if [ -n "$_ua_vd" ]; then
+      # shellcheck disable=SC2086
+      for _ua_pid in $(pids_with_mount "$_ua_vd" $_ua_ns); do
+        case "$_ua_todo" in *" $_ua_pid "*) ;; *) _ua_todo="$_ua_todo$_ua_pid " ;; esac
+      done
+    fi
+    ns_run "$LOCK_DIR/ns_unmount.$$" "$_ua_todo" ns_unmount_all "$APEX_CONSCRYPT_DIR" "$_ua_vd"
+    rm -f "$LOCK_DIR/ns_unmount.$$"
   fi
-  unset _ua_ver _ua_i _ua_pid
+  unset _ua_ver _ua_i _ua_pid _ua_ns _ua_vd _ua_todo
   return 0
+}
+
+# Run inside a namespace by ns_unmount_all: every mount on each given dir
+# goes. Checks read /proc/self/mountinfo with shell builtins, so a namespace
+# costs one nsenter, one sh and one umount per mount.
+NS_UMOUNT_SH='has() {
+  while IFS= read -r l; do
+    case "$l" in *" $1 "*) return 0 ;; esac
+  done </proc/self/mountinfo
+  return 1
+}
+for d in "$@"; do
+  [ -n "$d" ] || continue
+  i=0
+  while [ "$i" -lt 5 ] && has "$d"; do
+    umount "$d" 2>/dev/null || umount -l "$d" 2>/dev/null || break
+    i=$((i + 1))
+  done
+done
+exit 0'
+
+# ns_unmount_all <pid> <dir>... - removes every mount on the dirs in that namespace.
+ns_unmount_all() {
+  _nx_p="$1"
+  shift
+  $CMD_NSENTER --mount="$PROC_DIR/$_nx_p/ns/mnt" -- /system/bin/sh -c "$NS_UMOUNT_SH" tucu "$@" 2>/dev/null
+}
+
+# ns_trim <pid> <dir> - drops stacked mounts on <dir> down to one.
+ns_trim() {
+  _nt_i=0
+  while [ "$(grep -c -F " $2 " "$PROC_DIR/$1/mountinfo" 2>/dev/null)" -gt 1 ] 2>/dev/null &&
+    [ "$_nt_i" -lt 5 ]; do
+    $CMD_NSENTER --mount="$PROC_DIR/$1/ns/mnt" -- umount "$2" 2>/dev/null || break
+    _nt_i=$((_nt_i + 1))
+  done
+  unset _nt_i
+  return 0
+}
+
+# ns_unmount <pid> <dir> - removes every mount on <dir> in that namespace.
+ns_unmount() {
+  _nu_i=0
+  while ns_has_mount "$1" "$2" && [ "$_nu_i" -lt 5 ]; do
+    $CMD_NSENTER --mount="$PROC_DIR/$1/ns/mnt" -- umount "$2" 2>/dev/null ||
+      $CMD_NSENTER --mount="$PROC_DIR/$1/ns/mnt" -- umount -l "$2" 2>/dev/null || break
+    _nu_i=$((_nu_i + 1))
+  done
+  unset _nu_i
+  return 0
+}
+
+# ns_bind <pid> <probe> [versioned dir] - binds $TEMP_MOUNT onto the trust
+# store (and the versioned APEX path, if given and present) in that namespace,
+# with one nsenter. Only if the namespace sees the new set at $TEMP_MOUNT
+# (<probe> is one of its files): a namespace without the staging tmpfs would
+# get an empty dir bound over its trust store. rc 0 bound, 1 failed or not
+# visible. The caller skips namespaces that already have the overlay.
+ns_bind() {
+  $CMD_NSENTER --mount="$PROC_DIR/$1/ns/mnt" -- /system/bin/sh -c \
+    '[ -f "$1/$3" ] && mount --bind "$1" "$2" || exit 1
+     [ -n "$4" ] && [ -d "$4" ] && mount --bind "$1" "$4"
+     exit 0' tuc "$TEMP_MOUNT" "$APEX_CONSCRYPT_DIR" "$2" "$3" 2>/dev/null
 }
 
 # Order: the new set is built and checked on its own tmpfs first; the active
@@ -479,13 +561,15 @@ inject_high() {
   log_debug "Versioned apex dir: ${_ih_ver:-none}"
 
   # A staging tmpfs left by an interrupted run would stay mounted under the
-  # new one for good.
-  _ih_i=0
-  while is_mounted "$TEMP_MOUNT" && [ "$_ih_i" -lt 10 ]; do
-    umount "$TEMP_MOUNT" 2>/dev/null || umount -l "$TEMP_MOUNT" 2>/dev/null || break
-    _ih_i=$((_ih_i + 1))
-  done
-  unset _ih_i
+  # new one for good. It may be the very tmpfs bound over the trust store, so
+  # nothing is ever deleted inside a mounted $TEMP_MOUNT.
+  release_temp_mount
+  if is_mounted "$TEMP_MOUNT"; then
+    log_error "$TEMP_MOUNT cannot be released - the trust store is left as it is"
+    write_stats "INJECT_OK=0"
+    unset _ih_ver _ih_cand
+    return 1
+  fi
   rm -rf "$TEMP_MOUNT" 2>/dev/null
   mkdir -p "$TEMP_MOUNT" 2>/dev/null
   if ! mount_tmpfs "$TEMP_MOUNT"; then
@@ -529,36 +613,82 @@ inject_high() {
     fi
   fi
 
-  # A zygote name match already covers both zygote and zygote64.
+  # init, the zygotes (found by argv0: zygote64's comm is "main" on HyperOS)
+  # and the apps already running, each in its own mount namespace.
   if [ -n "$CMD_NSENTER" ]; then
     _ih_ns_ok=0
+    _ih_ns_had=0
     _ih_ns_fail=0
-    for _ih_pid in 1 $(list_pids_by_name zygote); do
-      [ -d "/proc/$_ih_pid" ] || continue
-      if $CMD_NSENTER --mount="/proc/$_ih_pid/ns/mnt" -- \
-        mount --bind "$TEMP_MOUNT" "$APEX_CONSCRYPT_DIR" 2>/dev/null; then
+    _ih_probe=""
+    for _ih_f in "$TEMP_MOUNT"/*; do
+      [ -f "$_ih_f" ] && { _ih_probe="${_ih_f##*/}"; break; }
+    done
+    _ih_vdir=""
+    [ -n "$_ih_ver" ] && [ -d "$_ih_ver/cacerts" ] && _ih_vdir="$_ih_ver/cacerts"
+    _ih_ns=$(ns_pids)
+    # Already a mount point there: reached by propagation from the bind above.
+    # shellcheck disable=SC2086 # the pid list is split on purpose
+    _ih_has=" $(pids_with_mount "$APEX_CONSCRYPT_DIR" $_ih_ns | tr '\n' ' ') "
+    _ih_todo=""
+    for _ih_pid in $_ih_ns; do
+      case "$_ih_has" in
+        *" $_ih_pid "*) _ih_ns_had=$((_ih_ns_had + 1)) ;;
+        *) _ih_todo="$_ih_todo $_ih_pid" ;;
+      esac
+    done
+    _ih_res="$LOCK_DIR/ns_bind.$$"
+    ns_run "$_ih_res" "$_ih_todo" ns_bind "$_ih_probe" "$_ih_vdir"
+    while read -r _ih_pid _ih_rc; do
+      if [ "$_ih_rc" = 0 ]; then
         _ih_ns_ok=$((_ih_ns_ok + 1))
       else
         _ih_ns_fail=$((_ih_ns_fail + 1))
         log_debug "namespace bind failed for pid $_ih_pid"
       fi
-      if [ -n "$_ih_ver" ] && [ -d "$_ih_ver/cacerts" ]; then
-        $CMD_NSENTER --mount="/proc/$_ih_pid/ns/mnt" -- \
-          mount --bind "$TEMP_MOUNT" "$_ih_ver/cacerts" 2>/dev/null
-      fi
+    done <"$_ih_res"
+    rm -f "$_ih_res"
+    # Safety net: a bind can still propagate into a namespace handled before
+    # it. One grep counts the mounts everywhere; only a stacked one is fixed.
+    for _ih_d in "$APEX_CONSCRYPT_DIR" $_ih_vdir; do
+      # shellcheck disable=SC2086 # the pid list is split on purpose
+      for _ih_pid in $(pids_with_stacked_mount "$_ih_d" $_ih_ns); do
+        log_debug "stacked mount on $_ih_d in pid $_ih_pid - trimmed"
+        ns_trim "$_ih_pid" "$_ih_d"
+      done
     done
-    log_debug "namespace binds: $_ih_ns_ok ok, $_ih_ns_fail failed"
-    unset _ih_ns_ok _ih_ns_fail
+    log_debug "namespace binds: $_ih_ns_ok new, $_ih_ns_had already there, $_ih_ns_fail failed"
+    [ "$_ih_ns_fail" -gt 0 ] &&
+      log_warn "$_ih_ns_fail running process(es) could not get the new set; they see it once restarted"
+    unset _ih_ns_ok _ih_ns_had _ih_ns_fail _ih_probe _ih_f _ih_vdir _ih_ns _ih_has _ih_todo _ih_res _ih_rc _ih_d
   else
     log_warn "Skipping namespace binds - nsenter is unavailable on this device"
   fi
 
-  # The tmpfs stays alive through the bind mounts; only its staging path goes.
-  umount "$TEMP_MOUNT" 2>/dev/null
-  rmdir "$TEMP_MOUNT" 2>/dev/null
+  # The tmpfs stays alive through the bind mounts; only its staging path goes,
+  # here and where it propagated (init, zygotes). A plain umount can fail
+  # there, so a lazy one follows.
+  release_temp_mount
 
   unset _ih_ver _ih_pid _ih_cand _ih_bad
   verify_inject
+}
+
+# release_temp_mount - $TEMP_MOUNT unmounted everywhere it shows, dir removed.
+release_temp_mount() {
+  if [ -n "$CMD_NSENTER" ]; then
+    for _rt_pid in 1 $(zygote_pids); do
+      ns_unmount "$_rt_pid" "$TEMP_MOUNT"
+    done
+  fi
+  _rt_i=0
+  while is_mounted "$TEMP_MOUNT" && [ "$_rt_i" -lt 10 ]; do
+    umount "$TEMP_MOUNT" 2>/dev/null || umount -l "$TEMP_MOUNT" 2>/dev/null || break
+    _rt_i=$((_rt_i + 1))
+  done
+  is_mounted "$TEMP_MOUNT" && log_warn "$TEMP_MOUNT is still mounted"
+  rmdir "$TEMP_MOUNT" 2>/dev/null
+  unset _rt_pid _rt_i
+  return 0
 }
 
 # ── Public entry points ───────────────────────────────────────────────────────
