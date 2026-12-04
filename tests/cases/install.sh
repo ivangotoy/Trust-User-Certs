@@ -3,7 +3,8 @@
 
 run_customize() {
   _rc_copy="$TUC_ROOT/customize.sh"
-  sed -e "s|/data/|$TUC_ROOT/data/|g" -e "s|/mnt/|$TUC_ROOT/mnt/|g" "$TUC_REPO/customize.sh" >"$_rc_copy"
+  sed -e "s|/data/|$TUC_ROOT/data/|g" -e "s|/mnt/|$TUC_ROOT/mnt/|g" -e "s|/proc/mounts|$TUC_MOUNTS|g" \
+    "$TUC_REPO/customize.sh" >"$_rc_copy"
   # Refuse to run with any device path left outside the fake root.
   if grep -n -E '(^|[^A-Za-z0-9_.-])/(data|mnt|system|apex|sbin)(/|"|$)' "$_rc_copy" | grep -v '^[0-9]*: *#'; then
     fail "customize.sh copy still holds a device path"
