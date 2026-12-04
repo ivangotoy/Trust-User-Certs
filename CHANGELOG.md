@@ -19,6 +19,9 @@
 - The temporary `/mnt/tuc_stage` mount no longer stays behind after an inject.
 - Force Sync while the bootloop guard is active says "Sync skipped - the bootloop guard is active" instead of "Sync failed".
 
+### Fork build (Forgejo)
+- Android 14+: the boot finds zygote by its command line, like the inject, so the deferred inject no longer waits out the 60 s zygote timeout where zygote64's process name is `main`.
+
 ## v5.3
 
 **WebUI**

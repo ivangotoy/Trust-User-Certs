@@ -881,10 +881,12 @@ wait_for_prop() { # wait_for_prop <prop> <value> <timeout>
   return 1
 }
 
+# Found by argv0 like the namespace work: a pgrep by name misses zygote64
+# where its process name is "main".
 wait_for_zygote() { # wait_for_zygote <timeout>
   _wz_i=0
   while [ "$_wz_i" -lt "$1" ]; do
-    if [ -n "$(list_pids_by_name zygote)" ]; then
+    if [ -n "$(zygote_pids)" ]; then
       printf '%s' "$_wz_i"
       unset _wz_i
       return 0
