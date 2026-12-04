@@ -91,10 +91,22 @@ test_stacked_mount_is_trimmed() {
 test_bind_skips_a_namespace_without_the_new_set() {
   blocked_boot_34
   # A namespace that does not see the staging tmpfs must not get the empty
-  # dir bound over its trust store: the stub binds only if the probe exists.
+  # dir bound over its trust store. There the staging path is an empty dir.
+  mkdir -p "$TUC_ROOT/mnt/tuc_stage"
   in_mod 'ns_bind 5001 no-such-file ""'
   assert_eq "$?" 1 "ns_bind rc without the new set"
   assert_no_grep " $TUC_APEX " "$TUC_ROOT/proc/5001/mountinfo" "bound without the new set"
+}
+
+test_unmount_clears_every_namespace() {
+  blocked_boot_34
+  run_mod service.sh --force-inject >/dev/null
+  # a second bind stacked in one app namespace
+  printf '7 1 0:7 / %s rw - tmpfs tmpfs rw\n' "$TUC_APEX" >>"$TUC_ROOT/proc/5000/mountinfo"
+  in_mod 'unmount_apex_overlay ""'
+  for p in 1 3052 5000 5001; do
+    assert_no_grep " $TUC_APEX " "$TUC_ROOT/proc/$p/mountinfo" "overlay left in pid $p"
+  done
 }
 
 test_verify_fails_without_the_zygote_overlay() {

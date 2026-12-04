@@ -77,9 +77,11 @@ for f in "$TUC_ROOT/.under/$n"/* "$TUC_ROOT/.under/$n"/.[!.]*; do [ -e "$f" ] &&
 exit 0
 EOF
   # Tools that must never act on the host: log and succeed.
-  # nsenter --mount=<fake proc>/<pid>/ns/mnt -- ...: logs, and keeps that
-  # fake process's mountinfo in step for umount and for the module's guarded
-  # bind (sh -c ... tuc <src> <dst> <probe>: binds only if <src>/<probe> exists).
+  # nsenter --mount=<fake proc>/<pid>/ns/mnt -- <command>: logs, then runs
+  # <command> "in" that fake namespace: its mountinfo file stands for
+  # /proc/self/mountinfo and the mount / umount found first on PATH act on
+  # that file only (stubs in $TUC_STUBS/ns). A module script given as
+  # /system/bin/sh -c <script> runs for real with the sh on PATH.
   cat >"$TUC_STUBS/nsenter" <<'EOF'
 #!/bin/sh
 printf 'nsenter %s\n' "$*" >>"$TUC_CALLS"
@@ -88,32 +90,41 @@ case "$1" in --mount=*) ns=${1#--mount=}; ns=${ns%/ns/mnt} ;; esac
 shift
 [ "$1" = -- ] && shift
 [ -n "$ns" ] && [ -d "$ns" ] || exit 0
-mi="$ns/mountinfo"
+TUC_NS_MI="$ns/mountinfo"
+PATH="${0%/*}/ns:$PATH"
+export TUC_NS_MI PATH
 case "$1" in
-  umount)
-    [ "$2" = -l ] && shift
-    # like the kernel: only the top mount on the dir goes
-    n=$("$TUC_REAL_GREP" -n -F " $2 " "$mi" 2>/dev/null | tail -n 1)
-    [ -n "$n" ] || exit 1
-    sed "${n%%:*}d" "$mi" >"$mi.n"; cat "$mi.n" >"$mi"; rm -f "$mi.n"
-    ;;
+  umount | mount) exec "$@" ;;
   /system/bin/sh)
-    if [ "$4" = tucu ]; then
-      # the module's unmount script: every mount on each given dir goes
-      shift 4
-      for d in "$@"; do
-        [ -n "$d" ] || continue
-        "$TUC_REAL_GREP" -v " $d " "$mi" >"$mi.n"; cat "$mi.n" >"$mi"; rm -f "$mi.n"
-      done
-      exit 0
-    fi
-    [ -f "$5/$7" ] || exit 1
-    printf '1 1 0:1 / %s rw - tmpfs tmpfs rw\n' "$6" >>"$mi"
-    [ -n "$8" ] && [ -d "$8" ] && printf '1 1 0:1 / %s rw - tmpfs tmpfs rw\n' "$8" >>"$mi"
+    [ "$2" = -c ] || exit 1
+    s=$(printf '%s\n' "$3" | sed "s|/proc/self/mountinfo|\"\$TUC_NS_MI\"|g")
+    shift 3
+    exec sh -c "$s" "$@"
     ;;
 esac
-exit 0
+exit 1
 EOF
+  mkdir -p "$TUC_STUBS/ns"
+  # mount --bind <src> <dst> inside a fake namespace: one more mount on <dst>.
+  cat >"$TUC_STUBS/ns/mount" <<'EOF'
+#!/bin/sh
+printf 'ns-mount %s\n' "$*" >>"$TUC_CALLS"
+[ "$1" = --bind ] || [ "$1 $2" = "-o bind" ] || exit 1
+[ "$1" = --bind ] && shift || shift 2
+[ -d "$1" ] && [ -d "$2" ] || exit 1
+printf '1 1 0:1 / %s rw - tmpfs tmpfs rw\n' "$2" >>"$TUC_NS_MI"
+EOF
+  # umount [-l] <dir> inside a fake namespace: like the kernel, only the top
+  # mount on <dir> goes; none there is an error.
+  cat >"$TUC_STUBS/ns/umount" <<'EOF'
+#!/bin/sh
+printf 'ns-umount %s\n' "$*" >>"$TUC_CALLS"
+[ "$1" = -l ] && shift
+n=$("$TUC_REAL_GREP" -n -F " $1 " "$TUC_NS_MI" 2>/dev/null | tail -n 1)
+[ -n "$n" ] || exit 1
+sed "${n%%:*}d" "$TUC_NS_MI" >"$TUC_NS_MI.n"; cat "$TUC_NS_MI.n" >"$TUC_NS_MI"; rm -f "$TUC_NS_MI.n"
+EOF
+  "$TUC_REAL_CHMOD" 755 "$TUC_STUBS/ns/mount" "$TUC_STUBS/ns/umount"
   for t in chcon chown restorecon pkill; do
     printf '#!/bin/sh\nprintf "%s %%s\\n" "$*" >>"$TUC_CALLS"\nexit 0\n' "$t" >"$TUC_STUBS/$t"
   done
