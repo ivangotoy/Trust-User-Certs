@@ -447,23 +447,6 @@ pids_with_mount() {
   return 0
 }
 
-# list_pids_by_name <substring> - pgrep, or /proc walked by hand.
-list_pids_by_name() {
-  if [ -n "$CMD_PGREP" ]; then
-    $CMD_PGREP "$1" 2>/dev/null
-    return 0
-  fi
-  for _lp_d in /proc/[0-9]*; do
-    [ -r "$_lp_d/comm" ] || continue
-    { read -r _lp_c <"$_lp_d/comm"; } 2>/dev/null || continue
-    case "$_lp_c" in
-      *"$1"*) printf '%s\n' "${_lp_d#/proc/}" ;;
-    esac
-  done
-  unset _lp_d _lp_c
-  return 0
-}
-
 # kill_children <ppid> [signal] - pkill -P, or /proc/<pid>/stat parsed by hand.
 kill_children() {
   _kc_ppid="$1"

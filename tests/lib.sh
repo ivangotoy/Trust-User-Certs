@@ -125,19 +125,13 @@ n=$("$TUC_REAL_GREP" -n -F " $1 " "$TUC_NS_MI" 2>/dev/null | tail -n 1)
 sed "${n%%:*}d" "$TUC_NS_MI" >"$TUC_NS_MI.n"; cat "$TUC_NS_MI.n" >"$TUC_NS_MI"; rm -f "$TUC_NS_MI.n"
 EOF
   "$TUC_REAL_CHMOD" 755 "$TUC_STUBS/ns/mount" "$TUC_STUBS/ns/umount"
-  for t in chcon chown restorecon pkill; do
+  for t in chcon chown restorecon pgrep pkill; do
     printf '#!/bin/sh\nprintf "%s %%s\\n" "$*" >>"$TUC_CALLS"\nexit 0\n' "$t" >"$TUC_STUBS/$t"
   done
   # No process is ever detached from a test.
   for t in setsid nohup; do
     printf '#!/bin/sh\nprintf "%s %%s\\n" "$*" >>"$TUC_CALLS"\nexit 1\n' "$t" >"$TUC_STUBS/$t"
   done
-  # pgrep zygote -> $TUC_ZYGOTE_PIDS (default: none).
-  cat >"$TUC_STUBS/pgrep" <<'EOF'
-#!/bin/sh
-[ "$1" = zygote ] && [ -n "${TUC_ZYGOTE_PIDS:-}" ] && { printf '%s\n' $TUC_ZYGOTE_PIDS; exit 0; }
-exit 1
-EOF
   # sleep returns at once: waits and settle delays cost nothing. Each call is
   # logged once a fake device exists.
   printf '#!/bin/sh\n[ -n "${TUC_CALLS:-}" ] && printf "sleep %%s\\n" "$*" >>"$TUC_CALLS"\nexit 0\n' >"$TUC_STUBS/sleep"
@@ -225,7 +219,7 @@ new_device() {
   : >"$TUC_CALLS"
   TUC_SDK="${1:-33}"
   export TUC_ROOT TUC_MOUNTS TUC_CALLS TUC_SDK TUC_REAL_CP TUC_REAL_CHMOD TUC_REAL_GREP
-  unset TUC_CP_FAIL_DEST TUC_CP_FAIL_MODE TUC_CP_FAIL_SRC TUC_GREP_FAIL TUC_MOUNT_FAIL TUC_ZYGOTE_PIDS TUC_BOOT_COMPLETED
+  unset TUC_CP_FAIL_DEST TUC_CP_FAIL_MODE TUC_CP_FAIL_SRC TUC_GREP_FAIL TUC_MOUNT_FAIL TUC_BOOT_COMPLETED
   "$TUC_REAL_CP" "$TUC_REPO/post-fs-data.sh" "$TUC_REPO/service.sh" "$TUC_REPO/module.prop" "$TUC_MOD/"
   "$TUC_REAL_CP" "$TUC_REPO/sh/inject.sh" "$TUC_MOD/sh/"
   cat >"$TUC_MOD/sh/common.sh" <<EOF
