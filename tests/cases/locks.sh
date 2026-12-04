@@ -38,3 +38,15 @@ test_lock_of_a_recycled_pid_is_taken() {
   assert_eq "$got" 1 "stats written past a recycled pid"
   assert_eq "$(ls "$TUC_DATA/locks")" "" "nothing left in the lock dir"
 }
+
+# An inject ended by a reboot between writing and removing its namespace
+# result file (ns_bind.<pid>, ns_unmount.<pid>) leaves it in the lock dir;
+# the next boot clears it with the locks.
+test_boot_clears_namespace_result_files() {
+  new_device 34
+  mkdir -p "$TUC_DATA/locks"
+  printf '1 0\n' >"$TUC_DATA/locks/ns_bind.4321"
+  printf '1 0\n' >"$TUC_DATA/locks/ns_unmount.4321"
+  run_mod post-fs-data.sh
+  assert_eq "$(ls "$TUC_DATA/locks")" "" "result files left in the lock dir"
+}

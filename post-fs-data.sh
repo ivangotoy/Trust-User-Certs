@@ -28,8 +28,10 @@ log_tools
 
 migrate_legacy
 
-# Locks never survive a reboot.
+# Locks never survive a reboot, nor do the namespace result files of an
+# inject the reboot cut short.
 rm -rf "$LOCK_DIR"/*.lock 2>/dev/null
+rm -f "$LOCK_DIR"/ns_bind.* "$LOCK_DIR"/ns_unmount.* 2>/dev/null
 
 write_stats "BOOT_STAGE=post-fs-data" "LIVESYNC_STATUS=stopped" "LIVESYNC_PID=0"
 
