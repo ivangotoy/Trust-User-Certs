@@ -55,7 +55,11 @@ done
 [ -d "$dst" ] || exit 1
 [ "${TUC_MOUNT_FAIL:-}" = bind ] && [ "$kind" = bind ] && exit 1
 [ "${TUC_MOUNT_FAIL:-}" = mode ] && [ "$opt" = mode ] && exit 1
-n=$(wc -l <"$TUC_MOUNTS" | tr -d ' ')
+# Each mount gets an id never used before on this device: umount finds the
+# mount and what it hid by that id, so a reused one would drop two mounts.
+n=$(cat "$TUC_ROOT/.mount_seq" 2>/dev/null)
+n=${n:-0}
+echo $((n + 1)) >"$TUC_ROOT/.mount_seq"
 mkdir -p "$TUC_ROOT/.under/$n"
 for f in "$dst"/* "$dst"/.[!.]*; do [ -e "$f" ] && mv "$f" "$TUC_ROOT/.under/$n/"; done
 if [ "$kind" = bind ]; then

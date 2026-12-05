@@ -11,6 +11,23 @@ test_leftover_staging_tmpfs_is_released() {
   assert_eq "$(stat_of INJECT_OK)" 1 "INJECT_OK"
 }
 
+# Every re-inject swaps the overlay and releases its own staging tmpfs: after
+# each one the trust store holds exactly one overlay and the staging dir is
+# gone. (The fake mount table must keep each mount apart across injects.)
+test_each_reinject_releases_its_staging_tmpfs() {
+  new_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  for _ri in 1 2 3; do
+    : >"$TUC_CALLS"
+    in_mod 'inject_full' >/dev/null 2>&1 || fail "inject $_ri failed"
+    assert_eq "$(grep -c " $TUC_APEX " "$TUC_MOUNTS")" 1 "inject $_ri: overlays on the trust store"
+    assert_no_grep " $TUC_ROOT/mnt/tuc_stage " "$TUC_MOUNTS" "inject $_ri: staging tmpfs left mounted"
+    assert_grep "^umount $TUC_ROOT/mnt/tuc_stage\$" "$TUC_CALLS" "inject $_ri: staging tmpfs unmounted"
+    assert_no_file "$TUC_ROOT/mnt/tuc_stage" "inject $_ri: staging dir left"
+    assert_file "$TUC_APEX/$TEST_HASH.0" "inject $_ri: user cert trusted"
+  done
+}
+
 # The installer and the uninstaller remove the staging dir. Still mounted (an
 # inject that could not release it), it can be the very tmpfs bound over the
 # trust store: an rm -rf there empties the store for every app. It is
