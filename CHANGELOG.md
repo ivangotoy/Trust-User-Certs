@@ -25,6 +25,7 @@
 - A removed user certificate that had the file name and the size of a stock certificate no longer stays in the trust store: the next sync puts the stock certificate back.
 - A starting Live Sync watcher that clears a dead sync's lock no longer also deletes the lock of a sync that took it right after.
 - An `exclude_subjects` rule that drops a user certificate saved under a stock certificate's file name keeps that stock certificate in the trust store; `--status`, `--certs` and the WebUI show the user certificate as excluded.
+- A custom certificate with the file name of a user certificate stays in the trust store when an `exclude_subjects` rule matches only the user certificate.
 
 ## v5.3
 

@@ -46,3 +46,16 @@ H
   assert_no_grep " $TUC_APEX " "$TUC_MOUNTS" "overlay mounted"
   assert_eq "$(cat "$TUC_APEX/0000000a.0")" "stock 0000000a" "stock store shows"
 }
+
+# A custom certificate shadows a user one of the same name: a subject rule
+# that matches only the user one keeps the staged custom one.
+test_subject_rule_on_a_shadowed_user_cert_keeps_the_custom_cert() {
+  new_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  mkdir -p "$TUC_DATA/certs"
+  "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/other-ca.pem" "$TUC_DATA/certs/$TEST_HASH.0"
+  printf 'TUC Test Root\n' >"$TUC_DATA/exclude_subjects"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  cmp -s "$TUC_APEX/$TEST_HASH.0" "$TUC_DATA/certs/$TEST_HASH.0" || fail "custom cert not live"
+}

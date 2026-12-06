@@ -156,6 +156,9 @@ remove_conflicting_certs() {
       [ -f "$_rc_f" ] || continue
       _rc_base="${_rc_f##*/}"
       [ -f "$_rc_dir/$_rc_base" ] || continue
+      # A custom certificate of the same name is the staged one: it is
+      # judged in its own pass.
+      [ "$_rc_src" = "$USER_CERT_DIR" ] && [ -f "$CUSTOM_CERT_DIR/$_rc_base" ] && continue
       if _rc_pat=$(rule_subject_match "$_rc_f"); then
         rm -f "$_rc_dir/$_rc_base" 2>/dev/null
         log_debug "Excluded by subject '$_rc_pat': $_rc_base"
