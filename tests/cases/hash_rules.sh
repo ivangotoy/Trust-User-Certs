@@ -59,3 +59,28 @@ test_subject_rule_on_a_shadowed_user_cert_keeps_the_custom_cert() {
   run_mod service.sh
   cmp -s "$TUC_APEX/$TEST_HASH.0" "$TUC_DATA/certs/$TEST_HASH.0" || fail "custom cert not live"
 }
+
+# With no base snapshot (the store was already overlaid, here by another
+# module, when the snapshot was due) the stage comes from the live store. A
+# subject rule on a stock-named user cert still leaves the stock cert staged.
+test_subject_rule_keeps_the_stock_cert_staged_from_the_live_store() {
+  new_device 34
+  user_cert test-ca.pem 0000000a.0
+  printf 'TUC Test Root\n' >"$TUC_DATA/exclude_subjects"
+  in_mod 'is_mounted() { return 0; }; stage_certs'
+  assert_eq "$(ls "$TUC_DATA/base_certs" 2>/dev/null | wc -l)" 0 "precondition: no snapshot"
+  assert_eq "$(cat "$TUC_DATA/cert_stage/0000000a.0" 2>/dev/null)" "stock 0000000a" "stock cert staged"
+  assert_eq "$(count "$TUC_DATA/cert_stage")" 3 "stage size"
+}
+
+# The live store can hold the excluded cert itself under that name (synced
+# before the rule was added): that copy is not staged again.
+test_subject_rule_does_not_restage_the_excluded_cert_from_the_live_store() {
+  new_device 34
+  user_cert test-ca.pem 0000000a.0
+  "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/test-ca.pem" "$TUC_APEX/0000000a.0"
+  printf 'TUC Test Root\n' >"$TUC_DATA/exclude_subjects"
+  in_mod 'is_mounted() { return 0; }; stage_certs'
+  assert_no_file "$TUC_DATA/cert_stage/0000000a.0" "excluded cert not staged"
+  assert_eq "$(count "$TUC_DATA/cert_stage")" 2 "stage size"
+}

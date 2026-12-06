@@ -117,8 +117,11 @@ cert_has() {
 # Hash rules match <hash>.* in the stage. Subject rules are matched only against
 # certificates that came from the user/custom stores - scanning all ~150 system
 # certs on every sync was pure overhead.
+# remove_conflicting_certs <stage> [<stock source>] - the stock source is the
+# dir the stage took its stock certificates from (default: the snapshot).
 remove_conflicting_certs() {
   _rc_dir="$1"
+  _rc_stock="${2:-$BASE_CERT_DIR}"
 
   if [ -f "$EXCLUDE_HASH_FILE" ]; then
     while IFS= read -r _rc_hash; do
@@ -142,11 +145,11 @@ remove_conflicting_certs() {
   fi
 
   [ -f "$EXCLUDE_SUBJ_FILE" ] || {
-    unset _rc_dir _rc_hash
+    unset _rc_dir _rc_stock _rc_hash
     return 0
   }
   [ -s "$EXCLUDE_SUBJ_FILE" ] || {
-    unset _rc_dir _rc_hash
+    unset _rc_dir _rc_stock _rc_hash
     return 0
   }
 
@@ -164,13 +167,15 @@ remove_conflicting_certs() {
         log_debug "Excluded by subject '$_rc_pat': $_rc_base"
         # The certificate it shadowed under that name (a stock one, or the
         # user one a custom one replaced) is staged again.
-        for _rc_low in "$USER_CERT_DIR" "$BASE_CERT_DIR"; do
+        for _rc_low in "$USER_CERT_DIR" "$_rc_stock"; do
           [ "$_rc_low" != "$_rc_src" ] && [ -f "$_rc_low/$_rc_base" ] || continue
           [ "$_rc_low" = "$USER_CERT_DIR" ] && rule_subject_match "$_rc_low/$_rc_base" >/dev/null && continue
+          # The live store (no snapshot) can hold the excluded cert itself.
+          [ "$_rc_low" != "$BASE_CERT_DIR" ] && cmp -s "$_rc_low/$_rc_base" "$_rc_f" 2>/dev/null && continue
           cp -f "$_rc_low/$_rc_base" "$_rc_dir/" 2>/dev/null
           if [ "$(wc -c <"$_rc_low/$_rc_base")" != "$(wc -c 2>/dev/null <"$_rc_dir/$_rc_base")" ]; then
             log_error "Staging failed: $_rc_base was not copied whole from $_rc_low (is /data full?)"
-            unset _rc_dir _rc_hash _rc_src _rc_f _rc_base _rc_pat _rc_low
+            unset _rc_dir _rc_stock _rc_hash _rc_src _rc_f _rc_base _rc_pat _rc_low
             return 1
           fi
           break
@@ -179,7 +184,7 @@ remove_conflicting_certs() {
     done
   done
 
-  unset _rc_dir _rc_hash _rc_src _rc_f _rc_base _rc_pat _rc_low
+  unset _rc_dir _rc_stock _rc_hash _rc_src _rc_f _rc_base _rc_pat _rc_low
   return 0
 }
 
@@ -294,12 +299,14 @@ stage_certs() {
     unset _sc_src _sc_bad
     return 1
   fi
-  unset _sc_src _sc_bad
+  unset _sc_bad
 
-  if ! remove_conflicting_certs "$CERT_STAGE"; then
+  if ! remove_conflicting_certs "$CERT_STAGE" "$_sc_src"; then
     rm -rf "$CERT_STAGE" 2>/dev/null
+    unset _sc_src
     return 1
   fi
+  unset _sc_src
 
   log_info "Staged $(count_files "$CERT_STAGE") certificates"
   return 0

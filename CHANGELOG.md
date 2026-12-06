@@ -28,6 +28,7 @@
 - A custom certificate with the file name of a user certificate stays in the trust store when an `exclude_subjects` rule matches only the user certificate.
 - Two Live Sync starts at the same moment no longer both run a watcher. Before, the one not named in `watcher.pid` kept syncing after Live Sync was turned off, until the next reboot.
 - Turning Live Sync off while a watcher is starting no longer leaves that watcher running unseen: the stop waits for the start, or reports a failure and changes nothing.
+- With no stock snapshot (the trust store was already overlaid, for example by another module, when the snapshot was due), an `exclude_subjects` rule on a user certificate saved under a stock certificate's file name keeps that stock certificate from the live store.
 
 ## v5.3
 
