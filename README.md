@@ -26,7 +26,7 @@ Install and remove certificates the normal way in Android Settings; with Live Sy
 - **Web UI** - status, certificate list, Live Sync toggle, log level, actions, a filterable log and a built-in **help page**
 - **Bootloop protection** - the fail counter is cleared only after `sys.boot_completed`, so it reflects an actual survived boot
 - **Configurable exclusion rules** - by subject hash or by a substring of the certificate body (ships with an AdGuard rule)
-- **No unchecked dependencies** - `nsenter`, `pgrep`, `pkill`, `setsid`, `stat`, `mkfifo` and `base64` are resolved at runtime with a busybox fallback and, where possible, a pure-shell implementation
+- **No unchecked dependencies** - `nsenter`, `setsid`, `nohup`, `pgrep`, `pkill`, `stat`, `base64`, `mkfifo`, `od`, `awk` and `md5sum` are resolved at runtime with a busybox fallback and, where possible, a pure-shell implementation
 
 ---
 
