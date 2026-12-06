@@ -119,3 +119,50 @@ H
   assert_eq "$(grep -c watch "$TUC_ROOT/locks.in.loop")" 0 "no start lock while the watcher runs"
   assert_eq "$(grep -c watch "$TUC_ROOT/locks.after.third")" 0 "no start lock after the already-running return"
 }
+
+# --watch-stop, right after its watcher.pid read (no watcher yet), lets a start
+# run to its loop; the stop then goes on. The watcher must stay findable.
+test_stop_racing_a_start_leaves_no_hidden_watcher() {
+  new_device 33
+  cat >"$TUC_ROOT/hooks.sh" <<'H'
+BUSYBOX=
+pid_is() {
+  if [ "${TUC_ROLE:-}" = stop ] && [ ! -e "$R/started" ]; then
+    : >"$R/started"
+    TUC_ROLE=start sh "$MODDIR/service.sh" --watch
+  fi
+  pid_alive "$1" || return 1
+  grep -q -F -- "$2" "/proc/$1/cmdline" 2>/dev/null
+}
+write_stats() {
+  case "$1" in
+    LIVESYNC_MODE=*)
+      echo "$$" >>"$R/loops"
+      exit 0
+      ;;
+  esac
+  return 0
+}
+H
+  out=$(TUC_ROLE=stop run_mod service.sh --watch-stop)
+  assert_file "$TUC_ROOT/started" "precondition: a start ran during the stop"
+  if [ -s "$TUC_ROOT/loops" ]; then
+    assert_eq "$(cat "$TUC_DATA/watcher.pid" 2>/dev/null)" "$(cat "$TUC_ROOT/loops")" "pid file names the watcher that started"
+  fi
+  assert_eq "$(echo "$out" | grep -c '^rc=0$')" 1 "stop rc"
+  assert_eq "$(ls "$TUC_DATA/locks" | grep -c watch)" 0 "no start lock left"
+}
+
+# A stop that cannot take the start lock from a live holder kills and clears
+# nothing and says so.
+test_stop_with_the_start_lock_held_reports_failure() {
+  new_device 33
+  mkdir -p "$TUC_DATA/locks/watch.lock"
+  echo 1 >"$TUC_DATA/locks/watch.lock/pid"
+  echo 1 >"$TUC_DATA/watcher.pid"
+  printf 'lock_owner_alive() { return 0; }\n' >"$TUC_ROOT/hooks.sh"
+  out=$(run_mod service.sh --watch-stop)
+  assert_eq "$(echo "$out" | tr '\n' ' ')" "watcher=failed rc=1 " "stop output"
+  assert_eq "$(cat "$TUC_DATA/watcher.pid" 2>/dev/null)" 1 "pid file kept"
+  assert_eq "$(cat "$TUC_DATA/locks/watch.lock/pid" 2>/dev/null)" 1 "holder's lock kept"
+}

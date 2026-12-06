@@ -339,6 +339,16 @@ cmd_watch_start() {
 }
 
 cmd_watch_stop() {
+  # From the PID file read to its removal under the start lock: a start
+  # writing its PID in between would leave a watcher nothing can find. A stop
+  # that cannot take the lock touches nothing and reports a failure, since
+  # stopping without it is the race itself.
+  if ! lock_acquire "$WATCH_LOCK" 5; then
+    log_error "A watcher start holds $WATCH_LOCK - Live Sync not stopped, try again"
+    echo "watcher=failed"
+    echo "rc=1"
+    return 1
+  fi
   _p=$(watcher_pid)
   if pid_is "$_p" "$WATCHER_ID"; then
     kill "$_p" 2>/dev/null
@@ -359,6 +369,7 @@ cmd_watch_stop() {
   _ip=$(read_pid_file "$INOTIFYD_PID_FILE")
   inotifyd_is "$_ip" && kill "$_ip" 2>/dev/null
   watcher_clear_runtime
+  lock_release "$WATCH_LOCK"
   write_stats "LIVESYNC_STATUS=stopped" "LIVESYNC_PID=0"
   echo "watcher=stopped"
   echo "rc=0"
