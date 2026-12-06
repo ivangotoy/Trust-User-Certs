@@ -50,3 +50,33 @@ test_boot_clears_namespace_result_files() {
   run_mod post-fs-data.sh
   assert_eq "$(ls "$TUC_DATA/locks")" "" "result files left in the lock dir"
 }
+
+# The watcher drops a dead owner's sync lock when it starts. A sync that takes
+# the lock right after that keeps it: the watcher never deletes a lock it did
+# not find stale.
+test_watcher_start_keeps_a_lock_taken_after_the_stale_one() {
+  new_device 33
+  sh -c 'exit 0' &
+  dead=$!
+  wait "$dead"
+  mkdir -p "$TUC_DATA/locks/sync.lock"
+  echo "$dead" >"$TUC_DATA/locks/sync.lock/pid"
+  sh -c '
+    out=$1
+    set -- --b64cmd
+    . "$0" >/dev/null
+    daemon_detach() { :; }
+    ev_setup() { return 1; }
+    poll_loop() { cat "$SYNC_LOCK/pid" >"$out" 2>/dev/null; exit 0; }
+    # Another sync of this module (here: this shell, its argv names the
+    # module) takes the lock the moment the stale one is gone.
+    _lock_drop() {
+      mv "$1" "$1.gone" && rm -rf "$1.gone" || return 1
+      mkdir "$1" && echo "$$" >"$1/pid"
+      echo "$$" >"$out.taker"
+    }
+    run_watcher
+  ' "$TUC_MOD/service.sh" "$TUC_ROOT/lock.after"
+  assert_file "$TUC_ROOT/lock.after.taker" "precondition: stale lock dropped and taken"
+  assert_eq "$(cat "$TUC_ROOT/lock.after" 2>/dev/null)" "$(cat "$TUC_ROOT/lock.after.taker" 2>/dev/null)" "lock of the sync that took it"
+}

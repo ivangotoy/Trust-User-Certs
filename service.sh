@@ -277,8 +277,10 @@ run_watcher() {
   trap 'watcher_shutdown' TERM INT HUP
   echo "$$" >"$WATCH_PID_FILE"
 
-  # Never inherit a lock from a process that died mid-sync.
-  lock_is_held "$SYNC_LOCK" || lock_release "$SYNC_LOCK"
+  # Never inherit a lock from a process that died mid-sync: lock_is_held
+  # drops a dead owner's lock itself. Nothing more is removed, as a sync may
+  # take the lock the moment the stale one is gone.
+  lock_is_held "$SYNC_LOCK"
 
   if ev_setup; then
     # No CHLD trap on purpose: in busybox ash a CHLD trap that fires while
