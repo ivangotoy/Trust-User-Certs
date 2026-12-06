@@ -482,11 +482,13 @@ cmd_config() {
   return 0
 }
 
-# cert_is_excluded <file> <store> - dropped by a rule: not in the store and
-# matched by the rules themselves. The stage is not read: a sync may be
-# rebuilding it, and it is older than a certificate added since the last sync.
+# cert_is_excluded <file> <store> - dropped by a rule: not in the store (or
+# the store holds other content under its name, such as the stock certificate
+# it shadowed) and matched by the rules themselves. The stage is not read: a
+# sync may be rebuilding it, and it is older than a certificate added since
+# the last sync.
 cert_is_excluded() {
-  [ ! -f "$2/${1##*/}" ] && cert_excluded "$1"
+  { [ ! -f "$2/${1##*/}" ] || ! cmp -s "$1" "$2/${1##*/}" 2>/dev/null; } && cert_excluded "$1"
 }
 
 cmd_status() {
@@ -607,10 +609,10 @@ cmd_certs() {
       _n=$((_n + 1))
       [ "$_n" -gt "$CERTS_MAX" ] && continue
       _base="${_f##*/}"
-      if [ -f "$_store/$_base" ]; then
-        _t=1
-      elif cert_is_excluded "$_f" "$_store"; then
+      if cert_is_excluded "$_f" "$_store"; then
         _t=x
+      elif [ -f "$_store/$_base" ]; then
+        _t=1
       else
         _t=0
       fi
