@@ -163,7 +163,7 @@ PIDs from a file are never trusted on their own: a process counts as the watcher
 ├── certs/              - your custom certificates
 ├── base_certs/         - pristine snapshot of the OS trust store
 ├── cert_stage/         - the merged set that gets mounted
-├── locks/              - sync / stats / config / watcher-start locks
+├── locks/              - sync / stats / config / watcher locks
 ├── exclude_hashes      - exclusion rules by subject hash
 ├── exclude_subjects    - exclusion rules by certificate body pattern
 ├── watcher.pid         - runtime only, cleared at boot

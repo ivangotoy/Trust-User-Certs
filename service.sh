@@ -270,7 +270,7 @@ run_watcher() {
   # pass the check, and the one whose PID is overwritten could never be
   # stopped.
   if ! lock_acquire "$WATCH_LOCK" 5; then
-    log_warn "Another watcher is starting - not starting a second one"
+    log_warn "Another watcher start or stop is running - not starting a watcher"
     return 0
   fi
   if watcher_is_running && [ "$(watcher_pid)" != "$$" ]; then
@@ -339,12 +339,12 @@ cmd_watch_start() {
 }
 
 cmd_watch_stop() {
-  # From the PID file read to its removal under the start lock: a start
+  # From the PID file read to its removal under WATCH_LOCK: a start
   # writing its PID in between would leave a watcher nothing can find. A stop
   # that cannot take the lock touches nothing and reports a failure, since
   # stopping without it is the race itself.
   if ! lock_acquire "$WATCH_LOCK" 5; then
-    log_error "A watcher start holds $WATCH_LOCK - Live Sync not stopped, try again"
+    log_error "Another watcher start or stop holds $WATCH_LOCK - Live Sync not stopped, try again"
     echo "watcher=failed"
     echo "rc=1"
     return 1

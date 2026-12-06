@@ -116,8 +116,8 @@ H
   assert_eq "$(wc -l <"$TUC_ROOT/loops")" 1 "one watcher reached its loop"
   assert_eq "$(cat "$TUC_ROOT/pid.after.second" 2>/dev/null)" "" "the second starter wrote no pid file"
   assert_eq "$(cat "$TUC_DATA/watcher.pid" 2>/dev/null)" "$(cat "$TUC_ROOT/loops")" "pid file names the watcher"
-  assert_eq "$(grep -c watch "$TUC_ROOT/locks.in.loop")" 0 "no start lock while the watcher runs"
-  assert_eq "$(grep -c watch "$TUC_ROOT/locks.after.third")" 0 "no start lock after the already-running return"
+  assert_eq "$(grep -c watch "$TUC_ROOT/locks.in.loop")" 0 "no watch lock while the watcher runs"
+  assert_eq "$(grep -c watch "$TUC_ROOT/locks.after.third")" 0 "no watch lock after the already-running return"
 }
 
 # --watch-stop, right after its watcher.pid read (no watcher yet), lets a start
@@ -150,10 +150,10 @@ H
     assert_eq "$(cat "$TUC_DATA/watcher.pid" 2>/dev/null)" "$(cat "$TUC_ROOT/loops")" "pid file names the watcher that started"
   fi
   assert_eq "$(echo "$out" | grep -c '^rc=0$')" 1 "stop rc"
-  assert_eq "$(ls "$TUC_DATA/locks" | grep -c watch)" 0 "no start lock left"
+  assert_eq "$(ls "$TUC_DATA/locks" | grep -c watch)" 0 "no watch lock left"
 }
 
-# A stop that cannot take the start lock from a live holder kills and clears
+# A stop that cannot take the watch lock from a live holder kills and clears
 # nothing and says so.
 test_stop_with_the_start_lock_held_reports_failure() {
   new_device 33
