@@ -22,6 +22,7 @@
 ### Fork build (Forgejo)
 - Android 14+: the boot finds zygote by its command line, like the inject, so the deferred inject no longer waits out the 60 s zygote timeout where zygote64's process name is `main`.
 - Installing an update or removing the module unmounts a `/mnt/tuc_stage` an inject could not release before removing it, instead of deleting the files inside it, which can be the ones the trust store shows.
+- A removed user certificate that had the file name and the size of a stock certificate no longer stays in the trust store: the next sync puts the stock certificate back.
 
 ## v5.3
 

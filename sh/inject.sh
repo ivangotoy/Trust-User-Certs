@@ -289,9 +289,8 @@ stage_certs() {
 # ── Copy into the live store ──────────────────────────────────────────────────
 # store_fill <store> - copies the stage into <store> and prints the files that
 # did not arrive whole (rc 1). Only what is missing from <store> or differs in
-# size is copied, plus user/custom certificates whose content changed: a copy
-# that fails on a full tmpfs then never touches a stock certificate apps
-# already trust.
+# size or content is copied: a copy that fails on a full tmpfs then never
+# touches a stock certificate apps already trust.
 store_fill() {
   _sf_store="$1"
   if ! dir_has_files "$_sf_store"; then
@@ -306,8 +305,13 @@ store_fill() {
       case "$_sf_nl$_sf_need$_sf_nl" in
         *"$_sf_nl$_sf_n$_sf_nl"*) ;;
         *)
-          [ -f "$USER_CERT_DIR/$_sf_n" ] || [ -f "$CUSTOM_CERT_DIR/$_sf_n" ] || continue
-          cmp -s "$_sf_f" "$_sf_store/$_sf_n" 2>/dev/null && continue
+          cmp -s "$_sf_f" "$_sf_store/$_sf_n" 2>/dev/null
+          _sf_cmp=$?
+          [ "$_sf_cmp" = 0 ] && continue
+          # Not only user/custom names: a removed one can have left its own
+          # content, of the same size, under a stock certificate's name. Such
+          # a name is copied only when cmp found other content (rc 1).
+          [ "$_sf_cmp" = 1 ] || [ -f "$USER_CERT_DIR/$_sf_n" ] || [ -f "$CUSTOM_CERT_DIR/$_sf_n" ] || continue
           ;;
       esac
       cp -f "$_sf_f" "$_sf_store"/ 2>/dev/null
@@ -323,7 +327,7 @@ store_fill() {
     done
     printf '%s\n' "$_sf_bad" | head -n 1
   fi
-  unset _sf_store _sf_f _sf_n _sf_need _sf_nl _sf_bad
+  unset _sf_store _sf_f _sf_n _sf_need _sf_nl _sf_bad _sf_cmp
   return "$_sf_rc"
 }
 
