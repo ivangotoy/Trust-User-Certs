@@ -22,6 +22,8 @@ LOCK_DIR="$DATA_DIR/locks"
 STATS_LOCK="$LOCK_DIR/stats.lock"
 CONFIG_LOCK="$LOCK_DIR/config.lock"
 SYNC_LOCK="$LOCK_DIR/sync.lock"
+# Held by a starting watcher from its running check to its pid file write.
+WATCH_LOCK="$LOCK_DIR/watch.lock"
 WATCH_PID_FILE="$DATA_DIR/watcher.pid"
 # Live Sync runtime files (removed at every boot, never trusted across one).
 INOTIFYD_PID_FILE="$DATA_DIR/inotifyd.pid"

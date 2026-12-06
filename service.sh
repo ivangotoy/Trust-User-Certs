@@ -266,7 +266,15 @@ poll_loop() {
 
 # ── The watcher itself ────────────────────────────────────────────────────────
 run_watcher() {
+  # Check and PID file write under one lock: two starters at once would both
+  # pass the check, and the one whose PID is overwritten could never be
+  # stopped.
+  if ! lock_acquire "$WATCH_LOCK" 5; then
+    log_warn "Another watcher is starting - not starting a second one"
+    return 0
+  fi
   if watcher_is_running && [ "$(watcher_pid)" != "$$" ]; then
+    lock_release "$WATCH_LOCK"
     log_warn "Watcher already running (pid $(watcher_pid)) - not starting a second one"
     return 0
   fi
@@ -276,6 +284,7 @@ run_watcher() {
   # owner would ignore it.
   trap 'watcher_shutdown' TERM INT HUP
   echo "$$" >"$WATCH_PID_FILE"
+  lock_release "$WATCH_LOCK"
 
   # Never inherit a lock from a process that died mid-sync: lock_is_held
   # drops a dead owner's lock itself. Nothing more is removed, as a sync may
