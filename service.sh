@@ -480,6 +480,7 @@ cmd_config() {
       ;;
   esac
 
+  _cf_old=$(read_cfg "$1")
   write_cfg "$1" "$2" || {
     echo "rc=1"
     return 1
@@ -494,8 +495,14 @@ cmd_config() {
       cmd_watch_start
       return $?
     else
+      # Off is written first, so no sync restarts the watcher meanwhile. A
+      # stop that failed left it running: the config says on again.
       cmd_watch_stop
-      return $?
+      _cf_rc=$?
+      if [ "$_cf_rc" != 0 ] && [ "$_cf_old" = 1 ]; then
+        write_cfg LIVE_SYNC 1 || log_error "Live Sync still runs, but LIVE_SYNC=1 could not be written back"
+      fi
+      return $_cf_rc
     fi
   fi
   echo "rc=0"

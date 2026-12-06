@@ -166,3 +166,18 @@ test_stop_with_the_start_lock_held_reports_failure() {
   assert_eq "$(cat "$TUC_DATA/watcher.pid" 2>/dev/null)" 1 "pid file kept"
   assert_eq "$(cat "$TUC_DATA/locks/watch.lock/pid" 2>/dev/null)" 1 "holder's lock kept"
 }
+
+# Turning Live Sync off with a stop that fails leaves the config on: the
+# watcher still runs, and the switch and later boots must say so.
+test_failed_stop_keeps_live_sync_on_in_the_config() {
+  new_device 33
+  mkdir -p "$TUC_DATA/locks/watch.lock"
+  echo 1 >"$TUC_DATA/locks/watch.lock/pid"
+  echo LIVE_SYNC=1 >"$TUC_DATA/config"
+  printf 'lock_owner_alive() { return 0; }\n' >"$TUC_ROOT/hooks.sh"
+  out=$(run_mod service.sh --config LIVE_SYNC 0)
+  rc=$?
+  assert_eq "$(echo "$out" | tr '\n' ' ')" "watcher=failed rc=1 " "config output"
+  assert_eq "$rc" 1 "exit code"
+  assert_eq "$(sed -n 's/^LIVE_SYNC=//p' "$TUC_DATA/config")" 1 "LIVE_SYNC kept on"
+}
