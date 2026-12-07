@@ -124,7 +124,7 @@ remove_conflicting_certs() {
   _rc_stock="${2:-$BASE_CERT_DIR}"
 
   if [ -f "$EXCLUDE_HASH_FILE" ]; then
-    while IFS= read -r _rc_hash; do
+    while IFS= read -r _rc_hash || [ -n "$_rc_hash" ]; do
       _rc_hash="${_rc_hash%"$CR"}" # a rules file saved on Windows
       case "$_rc_hash" in
         '' | '#'*) continue ;;
@@ -192,7 +192,7 @@ remove_conflicting_certs() {
 # in the certificate (rc 0), or nothing (rc 1).
 rule_subject_match() {
   [ -s "$EXCLUDE_SUBJ_FILE" ] || return 1
-  while IFS= read -r _rs_pat; do
+  while IFS= read -r _rs_pat || [ -n "$_rs_pat" ]; do
     _rs_pat="${_rs_pat%"$CR"}"
     case "$_rs_pat" in
       '' | '#'*) continue ;;
@@ -215,7 +215,7 @@ cert_excluded() {
   _ce_h="${1##*/}"
   _ce_h="${_ce_h%%.*}"
   if [ -f "$EXCLUDE_HASH_FILE" ]; then
-    while IFS= read -r _ce_l; do
+    while IFS= read -r _ce_l || [ -n "$_ce_l" ]; do
       [ "${_ce_l%"$CR"}" = "$_ce_h" ] || continue
       case "$_ce_h" in
         [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
