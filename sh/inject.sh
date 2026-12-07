@@ -197,6 +197,12 @@ rule_subject_match() {
     case "$_rs_pat" in
       '' | '#'*) continue ;;
     esac
+    # Only spaces and tabs: a blank line. As a pattern it matched every
+    # certificate.
+    case "$_rs_pat" in
+      *[!" 	"]*) ;;
+      *) continue ;;
+    esac
     if cert_has "$_rs_pat" "$1"; then
       printf '%s\n' "$_rs_pat"
       unset _rs_pat

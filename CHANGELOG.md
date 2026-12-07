@@ -30,6 +30,7 @@
 - Turning Live Sync off while a watcher is starting no longer leaves that watcher running unseen: the stop waits for the start, or reports a failure and changes nothing.
 - With no stock snapshot (the trust store was already overlaid, for example by another module, when the snapshot was due), an `exclude_subjects` rule on a user certificate saved under a stock certificate's file name keeps that stock certificate from the live store.
 - The last rule in `exclude_hashes` or `exclude_subjects` also applies when the file has no newline at its end: before, it was ignored, so that certificate stayed in the trust store and showed as trusted.
+- A line of only spaces or tabs in `exclude_subjects` is ignored like an empty line. Before, such a line matched every certificate, so the user certificates were kept out of the trust store and showed as excluded.
 
 ## v5.3
 
