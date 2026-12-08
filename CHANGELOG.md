@@ -32,6 +32,7 @@
 - The last rule in `exclude_hashes` or `exclude_subjects` also applies when the file has no newline at its end: before, it was ignored, so that certificate stayed in the trust store and showed as trusted.
 - A line of only spaces or tabs in `exclude_subjects` is ignored like an empty line. Before, such a line matched every certificate, so the user certificates were kept out of the trust store and showed as excluded.
 - Turning Live Sync off when the watcher does not stop within about 4 s also ends the processes it started. Before, they were looked for only after the watcher was killed, when they no longer counted as its children, so they kept running.
+- The WebUI labels log level 0 "errors only" instead of "off": errors are still logged at that level, as the help page says.
 
 ## v5.3
 
