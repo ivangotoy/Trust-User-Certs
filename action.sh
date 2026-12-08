@@ -10,6 +10,10 @@ MODDIR="${0%/*}"
 case "$MODDIR" in
   '' | "$0") MODDIR="/data/adb/modules/trust-user-certs" ;;
 esac
+# Absolute: a manager may run `cd <module dir> && sh ./action.sh`, and the
+# service.sh started below is told apart from other processes (locks, the
+# watcher) by the module path in its command line.
+MODDIR=$(cd "$MODDIR" 2>/dev/null && pwd) || MODDIR="/data/adb/modules/trust-user-certs"
 SVC="$MODDIR/service.sh"
 
 num() {

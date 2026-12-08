@@ -55,3 +55,27 @@ test_action_reports_custom_certs_and_a_wrong_name() {
   assert_grep "^Store: 4 certificates (system)$" "$TUC_ROOT/action.out" "store line"
   assert_grep "^Custom certificates: 0/1 trusted$" "$TUC_ROOT/action.out" "custom line"
 }
+
+# The manager may run it as `cd <module dir> && sh ./action.sh`. The sync it
+# starts must still name the module in its command line: locks and the
+# watcher are told apart from other processes by that.
+test_action_run_by_a_relative_path_keeps_the_module_path() {
+  action_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  cat >"$TUC_ROOT/hooks.sh" <<'HOOK'
+lock_release() {
+  if [ "$1" = "$SYNC_LOCK" ]; then
+    if lock_owner_alive "$(cat "$1/pid" 2>/dev/null)"; then echo live; else echo stale; fi >>"$R/owner.log"
+  fi
+  rm -rf "$1" 2>/dev/null
+  return 0
+}
+HOOK
+  out=$(cd "$TUC_MOD" && sh ./action.sh)
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_grep "^Status: WORKING$" "$TUC_ROOT/action.out" "state"
+  assert_grep "^Sync complete$" "$TUC_ROOT/action.out" "sync result"
+  assert_eq "$(cat "$TUC_ROOT/owner.log" 2>/dev/null)" "live" "the sync holds the sync lock as a live module process"
+}
