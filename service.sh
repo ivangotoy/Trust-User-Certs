@@ -360,8 +360,10 @@ cmd_watch_stop() {
       _i=$((_i + 1))
     done
     if pid_alive "$_p"; then
-      kill -9 "$_p" 2>/dev/null
+      # Children first: they are found by parent pid, and a dead watcher's
+      # children belong to init.
       kill_children "$_p" KILL
+      kill -9 "$_p" 2>/dev/null
       log_warn "Watcher (pid $_p) ignored TERM - killed"
     fi
   fi
