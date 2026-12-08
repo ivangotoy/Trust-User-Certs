@@ -236,6 +236,37 @@ else
   skip "release versionCode (host-only: needs bash, python3 and git)"
 fi
 
+# -- release token (module-ci.sh release): the token is a shell variable of the script only; no
+# child (curl, git, python3, unzip) carries it in its environment. Real: the statements from the
+# RELEASE_TOKEN check through git_auth(), cut from .forgejo/module-ci.sh; stubbed: curl and git,
+# which record whether RELEASE_TOKEN is in their environment.
+if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1; then
+  EW="$TUC_WORK"/release-env; mkdir -p "$EW/bin"
+  {
+    echo 'set -euo pipefail'
+    echo 'SERVER_URL=https://forge.invalid REPOSITORY=example/mod'
+    awk '/^: "\$\{RELEASE_TOKEN:\?\}"/ { on = 1 } on { print } on && /^git_auth\(\) \{/ { g = 1 } g && /^}$/ { exit }' \
+      "$TUC_REPO/.forgejo/module-ci.sh"
+    echo 'api GET /releases > /dev/null'
+    echo 'git_auth version > /dev/null'
+  } > "$EW/env.sh"
+  for t in curl git; do
+    printf '#!/bin/sh\nif [ -n "${RELEASE_TOKEN+x}" ]; then echo "%s token-in-env"; else echo "%s clean"; fi >> "%s"\n' "$t" "$t" "$EW/calls" > "$EW/bin/$t"
+    chmod 755 "$EW/bin/$t"
+  done
+  : > "$EW/calls"
+  if ! grep -q '^git_auth() {' "$EW/env.sh" || ! grep -q '^api() {' "$EW/env.sh"; then
+    ko "release token: RELEASE_TOKEN check, api() or git_auth() not found in module-ci.sh"
+  elif env PATH="$EW/bin:$PATH" TMPDIR="$EW" RELEASE_TOKEN=fixture-token RUN_NUMBER=7 bash "$EW/env.sh" > "$EW/err" 2>&1 \
+    && [ "$(sort "$EW/calls" | tr '\n' ' ')" = "curl clean git clean " ]; then
+    ok "release token: curl and git run without RELEASE_TOKEN in their environment"
+  else
+    ko "release token: in a child's environment: $(tr '\n' ' ' < "$EW/calls") $(tail -n 1 "$EW/err")"
+  fi
+else
+  skip "release token environment (host-only: needs bash)"
+fi
+
 # build step (module-ci.sh build): whatever the build user started is killed after the build,
 # failed or not. setpriv and chown are stubs: the stub records a kill and never runs it (here the
 # test user may well be the build uid, and `kill -9 -1` would end this session).
