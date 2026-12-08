@@ -341,7 +341,7 @@ EOF
     link_step out
     link_step hardlink-desc
     link_step hardlink-upstream-desc
-    # suite_step <passes|fails>: this repo's own module-ci.conf (without the upstream merge, so
+    # suite_step <passes|fails>: this repo's own module-ci.conf (without the upstream check, so
     # nothing is fetched); the tree's tests/run.sh is a stub that passes or fails. A failing suite
     # must stop the build before a zip exists.
     suite_step() {
@@ -365,6 +365,39 @@ EOF
             ko "release build suite $1 (rc=$_rc, zip: $([ -e "$_b/.ci-out/module.zip" ] && echo yes || echo no)): $(tail -n 2 "$_b/out.log" | tr '\n' ' ')"
         fi
     }
+    # upstream_step <unmerged|merged>: the conf names a local upstream repo (nothing is fetched from
+    # the network) whose main has a commit the dispatched commit lacks, or none. Unmerged upstream
+    # commits stop the build before build() runs; nothing is merged, bundled or recorded as a source
+    # sha either way, and main stays the dispatched commit.
+    upstream_step() {
+        _b="$BW/upstream-$1"; _u="$BW/upstream-$1-repo"; mkdir -p "$_b/.forgejo" "$_u"
+        (cd "$_u" && git init -q -b main && printf 'up 1\n' > up && git add -A \
+            && git -c user.name=t -c user.email=t@example.invalid commit -qm up1) > /dev/null 2>&1
+        cp "$TUC_REPO/.forgejo/module-ci.sh" "$_b/.forgejo/"
+        printf 'UPSTREAM_URL=%s\nUPSTREAM_BRANCH=main\nbuild() { echo built > "$OUT/build-ran"; echo zip > "$OUT/module.zip"; }\n' \
+            "$_u" > "$_b/.forgejo/module-ci.conf"
+        (cd "$_b" && git init -q && git fetch -q "$_u" main && git checkout -q -B main FETCH_HEAD && git add -A \
+            && git -c user.name=t -c user.email=t@example.invalid commit -qm fork) > /dev/null 2>&1
+        if [ "$1" = unmerged ]; then
+            (cd "$_u" && printf 'up 2\n' > up && git -c user.name=t -c user.email=t@example.invalid commit -qam up2) > /dev/null 2>&1
+        fi
+        _base=$(git -C "$_b" rev-parse HEAD); _rc=0
+        (cd "$_b" && env PATH="$BW/bin:$PATH" SETPRIV_LOG="$_b/setpriv.log" SERVER_URL=https://forge.invalid \
+            REPOSITORY=owner/repo BASE_SHA="$_base" bash .forgejo/module-ci.sh build "$_b") > "$_b/out.log" 2>&1 || _rc=$?
+        _head=$(git -C "$_b" rev-parse HEAD)
+        if [ "$1" = unmerged ] && [ "$_rc" != 0 ] && [ ! -e "$_b/.ci-out/build-ran" ] && [ "$_head" = "$_base" ] \
+            && [ ! -e "$_b/.ci-out/merge.bundle" ] \
+            && grep -q 'upstream has new commits: merge and review them in main first' "$_b/out.log"; then
+            ok "release build: unmerged upstream commits stop the build, nothing merged or built"
+        elif [ "$1" = merged ] && [ "$_rc" = 0 ] && [ -f "$_b/.ci-out/module.zip" ] && [ "$_head" = "$_base" ] \
+            && [ ! -e "$_b/.ci-out/merge.bundle" ] && [ ! -e "$_b/.ci-out/src" ]; then
+            ok "release build: upstream already in main, the dispatched commit is built as it is"
+        else
+            ko "release build upstream $1 (rc=$_rc, head moved: $([ "$_head" = "$_base" ] && echo no || echo yes), built: $([ -e "$_b/.ci-out/build-ran" ] && echo yes || echo no)): $(tail -n 2 "$_b/out.log" | tr '\n' ' ')"
+        fi
+    }
+    upstream_step unmerged
+    upstream_step merged
     if command -v zip >/dev/null 2>&1; then
         suite_step passes
         suite_step fails
