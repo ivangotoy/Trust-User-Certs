@@ -2,7 +2,8 @@
 # shellcheck shell=ash
 #
 # action.sh - the root manager's Action button (Magisk v28+, KernelSU,
-# APatch): prints the module status, then runs one Live Sync pass. It never
+# APatch): prints the module status (naming every certificate with a wrong
+# file name and the name it needs), then runs one Live Sync pass. It never
 # runs Force Inject, so it cannot lift the bootloop guard. Exit code: the
 # sync's.
 
@@ -86,6 +87,34 @@ else
     line="Custom certificates: $st_ctrusted/$cwant trusted"
     [ "$st_cexcl" -gt 0 ] && line="$line, $st_cexcl excluded by rule"
     echo "$line"
+  fi
+  if [ "$bad" -gt 0 ]; then
+    # Counted as in --status: in the store, not excluded by a rule, and a
+    # name Android never looks up. A subshell with default word splitting
+    # and globbing: the tool prefixes common.sh resolves can be two words
+    # ("busybox od"), and the certificate dirs are globbed.
+    (
+      set +f
+      unset IFS
+      . "$MODDIR/sh/common.sh"
+      . "$MODDIR/sh/inject.sh"
+      store=$(trust_store_dir)
+      echo "Wrong file name (Android ignores these files):"
+      for f in "$CUSTOM_CERT_DIR"/* "$USER_CERT_DIR"/*; do
+        [ -f "$f" ] && [ -f "$store/${f##*/}" ] || continue
+        cmp -s "$f" "$store/${f##*/}" 2>/dev/null || ! cert_excluded "$f" || continue
+        cert_name_ok "$f" && continue
+        if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
+        h=$(cert_name_hash "$f")
+        if [ -z "$h" ]; then
+          echo "  $src ${f##*/}: is not named <subject_hash_old>.0"
+        elif [ "$src" = custom ]; then
+          echo "  $src ${f##*/}: rename it to $h.0"
+        else
+          echo "  $src ${f##*/}: Android looks it up as $h.0"
+        fi
+      done
+    )
   fi
   case "$st_watcher" in
     running) echo "Live Sync: running (${st_mode:-?})" ;;

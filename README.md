@@ -24,7 +24,7 @@ Install and remove certificates the normal way in Android Settings; with Live Sy
 - **Removal propagates** - deleting a certificate removes it from the system store on the next sync, because the set is rebuilt from a pristine snapshot of the OS store
 - **Custom certificates** - a root-only drop-in directory, watched by Live Sync
 - **Web UI** - status, certificate list, Live Sync toggle, log level, actions, a filterable log and a built-in **help page**
-- **Action button** - in the root manager's module list (Magisk v28+, KernelSU, APatch): shows the status and runs one sync, also where there is no WebUI
+- **Action button** - in the root manager's module list (Magisk v28+, KernelSU, APatch): shows the status (naming each certificate with a wrong file name and the name it needs) and runs one sync, also where there is no WebUI
 - **Bootloop protection** - the fail counter is cleared only after `sys.boot_completed`, so it reflects an actual survived boot
 - **Configurable exclusion rules** - by subject hash or by a substring of the certificate body (ships with an AdGuard rule)
 - **No unchecked dependencies** - `nsenter`, `setsid`, `nohup`, `pgrep`, `pkill`, `stat`, `base64`, `mkfifo`, `od`, `awk` and `md5sum` are resolved at runtime with a busybox fallback and, where possible, a pure-shell implementation

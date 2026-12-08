@@ -79,3 +79,27 @@ HOOK
   assert_grep "^Sync complete$" "$TUC_ROOT/action.out" "sync result"
   assert_eq "$(cat "$TUC_ROOT/owner.log" 2>/dev/null)" "live" "the sync holds the sync lock as a live module process"
 }
+
+# A wrong file name is named in the output with the name Android needs, for a
+# name of the wrong shape and for one that only looks right. The tool
+# prefixes are two words, as with a busybox applet: action.sh's own IFS and
+# globbing must not reach the listing.
+test_action_names_each_wrong_file_name() {
+  action_device 34
+  mkdir -p "$TUC_DATA/certs"
+  "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/other-ca.pem" "$TUC_DATA/certs/12345678.0"
+  "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/test-ca.pem" "$TUC_DATA/certs/proxy.pem"
+  user_cert test-ca.pem "$TEST_HASH.0"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  cat >"$TUC_ROOT/hooks.sh" <<'HOOK'
+CMD_OD="env od" CMD_AWK="env awk" CMD_MD5SUM="env md5sum" CMD_BASE64="env base64"
+HOOK
+  out=$(run_mod action.sh)
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_grep "^Status: PARTIAL - 2 certificate(s) with a wrong file name$" "$TUC_ROOT/action.out" "state"
+  assert_eq "$(sed -n '/^Wrong file name/,/^[^ W]/p' "$TUC_ROOT/action.out" | grep -v '^[^ W]' | tr '\n' '|')" \
+    "Wrong file name (Android ignores these files):|  custom 12345678.0: rename it to $OTHER_HASH.0|  custom proxy.pem: rename it to $TEST_HASH.0|" \
+    "wrong names listed"
+  assert_no_grep "$TEST_HASH.0: " "$TUC_ROOT/action.out" "a correctly named cert is not listed"
+}
