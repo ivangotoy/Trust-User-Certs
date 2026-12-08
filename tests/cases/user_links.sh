@@ -49,3 +49,22 @@ test_excluded_custom_cert_does_not_restage_a_user_link() {
   assert_no_file "$TUC_DATA/cert_stage/$TEST_HASH.0" "excluded custom cert or the user link staged"
   assert_eq "$(count "$TUC_DATA/cert_stage")" 3 "stock certs kept"
 }
+
+# Only the user dir drops links: a stock store whose entries are links is
+# still size-checked, so a truncated snapshot of it mounts nothing.
+test_linked_stock_store_is_still_size_checked() {
+  for dest in base_certs cert_stage; do
+    new_device 33
+    mkdir -p "$TUC_ROOT/stock"
+    for s in 0000000a 0000000b 0000000c; do
+      mv "$TUC_SYS/$s.0" "$TUC_ROOT/stock/$s.0"
+      ln -s "$TUC_ROOT/stock/$s.0" "$TUC_SYS/$s.0"
+    done
+    user_cert test-ca.pem "$TEST_HASH.0"
+    TUC_CP_FAIL_DEST=$dest TUC_CP_FAIL_MODE=truncate
+    export TUC_CP_FAIL_DEST TUC_CP_FAIL_MODE
+    run_mod post-fs-data.sh
+    assert_eq "$(cat "$TUC_MOUNTS")" "" "$dest: nothing mounted"
+    assert_grep "not copied whole" "$TUC_LOG" "$dest: truncation detected"
+  done
+}

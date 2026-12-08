@@ -8,9 +8,11 @@
 # <dst> with the size it has in the last source holding that name (a later
 # source overrides an earlier one, as the copies do). Prints every name that
 # is missing or has another size. A full /data or tmpfs can leave a file out,
-# empty or cut part way. A link is no file of its source (the copies skip one
-# in the user dir). One wc per directory and one awk in all; without any awk,
-# a slower loop with one wc per file.
+# empty or cut part way. A link in the user dir is no file of that source (the
+# stage skips it); a link anywhere else counts by its target, as cp copies it.
+# One wc per directory and one awk in all; without any awk, a slower loop with
+# one wc per file.
+_sm_src() { [ -f "$1" ] && { [ "${1%/*}" != "$USER_CERT_DIR" ] || [ ! -L "$1" ]; }; }
 sizes_match() {
   _sm_dst="$1"
   shift
@@ -20,11 +22,11 @@ sizes_match() {
       _sm_s="$1"
       shift
       for _sm_f in "$_sm_s"/*; do
-        [ -f "$_sm_f" ] && [ ! -L "$_sm_f" ] || continue
+        _sm_src "$_sm_f" || continue
         _sm_n="${_sm_f##*/}"
         _sm_later=0
         for _sm_l in "$@"; do
-          [ -f "$_sm_l/$_sm_n" ] && [ ! -L "$_sm_l/$_sm_n" ] && { _sm_later=1; break; }
+          _sm_src "$_sm_l/$_sm_n" && { _sm_later=1; break; }
         done
         [ "$_sm_later" = 1 ] && continue
         if [ ! -f "$_sm_dst/$_sm_n" ] ||
@@ -42,7 +44,7 @@ sizes_match() {
       (
         set --
         for _sm_f in "$_sm_d"/*; do
-          [ -f "$_sm_f" ] && [ ! -L "$_sm_f" ] && set -- "$@" "$_sm_f"
+          _sm_src "$_sm_f" && set -- "$@" "$_sm_f"
         done
         [ $# -eq 0 ] || wc -c "$@" 2>/dev/null
       )
@@ -69,7 +71,7 @@ sizes_match() {
   if [ "$_sm_rc" -ne 0 ]; then
     _sm_out=$(printf '%s\n' "$_sm_out" | while IFS= read -r _sm_n; do
       for _sm_d in "$@"; do
-        [ -f "$_sm_d/$_sm_n" ] && [ ! -L "$_sm_d/$_sm_n" ] && { printf '%s\n' "$_sm_n"; break; }
+        _sm_src "$_sm_d/$_sm_n" && { printf '%s\n' "$_sm_n"; break; }
       done
     done)
     _sm_rc=0
