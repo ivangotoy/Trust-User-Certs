@@ -50,7 +50,7 @@ Other devices, ROMs and root managers are supported by design but have not been 
 
 ## Installation
 
-1. Download the latest `Trust-User-Certs-<version>.zip` from the [releases](https://github.com/nikakvo/Trust-User-Certs/releases) (fork builds, which also update from there: [git.digtvbg.com/ivangotoy/Trust-User-Certs/releases](https://git.digtvbg.com/ivangotoy/Trust-User-Certs/releases))
+1. Download the latest `Trust-User-Certs-<version>.zip` from the [releases](https://github.com/nikakvo/Trust-User-Certs/releases) (fork builds, which update from their own releases: [git.digtvbg.com/ivangotoy/Trust-User-Certs/releases](https://git.digtvbg.com/ivangotoy/Trust-User-Certs/releases))
 2. In your root manager → Install from storage → select the zip
 3. Reboot
 4. Open the module UI from the manager - **HELP** in the top right explains everything below
