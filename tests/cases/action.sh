@@ -103,3 +103,17 @@ HOOK
     "wrong names listed"
   assert_no_grep "$TEST_HASH.0: " "$TUC_ROOT/action.out" "a correctly named cert is not listed"
 }
+
+# A user-store file is Android's: its line says the name Android looks up.
+# A custom file that is no certificate gets the naming rule instead.
+test_action_names_a_user_cert_and_a_non_certificate() {
+  action_device 33
+  mkdir -p "$TUC_DATA/certs"
+  printf 'not a certificate\n' >"$TUC_DATA/certs/junk.txt"
+  user_cert test-ca.pem 12345678.0
+  run_mod post-fs-data.sh
+  out=$(run_mod action.sh)
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_grep "^  custom junk.txt: is not named <subject_hash_old>.0$" "$TUC_ROOT/action.out" "non-certificate line"
+  assert_grep "^  user 12345678.0: Android looks it up as $TEST_HASH.0$" "$TUC_ROOT/action.out" "user-store line"
+}
