@@ -38,7 +38,7 @@ write_stats "BOOT_STAGE=post-fs-data" "LIVESYNC_STATUS=stopped" "LIVESYNC_PID=0"
 FAIL_COUNT=$(read_fail_count)
 if [ "$FAIL_COUNT" -ge "$FAIL_LIMIT" ]; then
   log_error "Boot fail counter is $FAIL_COUNT (limit $FAIL_LIMIT) - injection disabled to prevent a bootloop."
-  log_error "Reset it from the WebUI or with: echo 0 > $FAIL_FILE"
+  log_error "Reset it from the WebUI or with: sh $MODDIR/service.sh --reset-fail"
   printf '%s\n' "$FAIL_COUNT" >"$BLOCK_MARKER" 2>/dev/null ||
     log_error "Could not write $BLOCK_MARKER"
   write_stats "INJECT_OK=0" "BLOCKED=1"

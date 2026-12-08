@@ -39,6 +39,7 @@
 - Releases (fork build) no longer merge upstream changes on their own: a release stops when upstream has commits that are not in the fork yet, so only upstream code merged (and reviewed) in the fork is released.
 - Each fork release page links the changelog and lists the commits since the previous release.
 - The Action button names each certificate with a wrong file name and the name Android needs (rename a custom one to it).
+- The README, the help page and the blocked-boot log line give `service.sh --reset-fail` as the command that lifts the bootloop guard. They gave `echo 0 > boot_fail_count`, which lifts it only at the next boot: until then Live Sync and Force Sync kept skipping.
 - Removing the module no longer deletes `/data/local/tmp/cert`: the module never imports from it, and the certificates the README asks to copy out of it stay there.
 
 ## v5.3

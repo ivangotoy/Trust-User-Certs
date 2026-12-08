@@ -259,8 +259,10 @@ The overlay is active but not every user or custom certificate is trusted: one d
 The bootloop guard tripped after three boots that did not complete. Until it is lifted nothing injects on its own: Live Sync and Force Sync skip, only Force Inject (which lifts the guard when it succeeds) injects. Press Reset Fail Counter, or:
 
 ```sh
-su -c 'echo 0 > /data/adb/trust-user-certs/boot_fail_count'
+su -c 'sh /data/adb/modules/trust-user-certs/service.sh --reset-fail'
 ```
+
+Setting `boot_fail_count` to 0 by hand lifts the guard only at the next boot.
 
 **Live Sync shows DEAD**
 Press Force Sync - it restarts the watcher - or toggle Live Sync off and on. A watcher started from the UI moves itself out of the manager app's cgroups, so closing the manager does not kill it.
