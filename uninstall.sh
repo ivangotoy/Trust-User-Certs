@@ -35,7 +35,8 @@ umount /apex/com.android.conscrypt/cacerts 2>/dev/null
 umount /system/etc/security/cacerts 2>/dev/null
 
 rm -rf "$DATA_DIR"
-rm -rf /data/local/tmp/cert
+# /data/local/tmp/cert (the pre-v3 drop-in dir) is left alone: the module never
+# imported from it, and the files in it are the user's.
 # A staging dir still mounted (an inject that could not release it) can be the
 # very tmpfs bound over the trust store: deleting inside it would empty the
 # store for every app. Unmounted first; never deleted while mounted.

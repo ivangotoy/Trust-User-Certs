@@ -39,7 +39,8 @@ BASE_CERT_DIR="$DATA_DIR/base_certs"
 
 # Root-only drop-in dir for manually added certificates.
 CUSTOM_CERT_DIR="$DATA_DIR/certs"
-# Pre-v3 location - world-writable by the shell user, migrated away on boot.
+# Pre-v3 location - writable by any adb shell: never imported, only reported
+# (migrate_legacy) and left alone, also by uninstall.sh.
 LEGACY_CUSTOM_CERT_DIR="/data/local/tmp/cert"
 
 USER_CERT_DIR="/data/misc/user/0/cacerts-added"

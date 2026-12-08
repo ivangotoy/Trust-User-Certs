@@ -77,3 +77,14 @@ test_uninstall_unmounts_the_overlay_and_removes_the_data() {
     assert_no_file "$TUC_DATA" "SDK $sdk: data dir left"
   done
 }
+
+# The pre-v3 drop-in dir is the user's (never imported, only reported): an
+# uninstall leaves it and its files alone.
+test_uninstall_keeps_the_pre_v3_cert_dir() {
+  new_device 34
+  mkdir -p "$TUC_ROOT/data/local/tmp/cert"
+  "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/test-ca.pem" "$TUC_ROOT/data/local/tmp/cert/$TEST_HASH.0"
+  run_uninstall
+  assert_file "$TUC_ROOT/data/local/tmp/cert/$TEST_HASH.0" "a file in /data/local/tmp/cert deleted"
+  assert_no_file "$TUC_DATA" "data dir left"
+}

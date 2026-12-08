@@ -39,6 +39,7 @@
 - Releases (fork build) no longer merge upstream changes on their own: a release stops when upstream has commits that are not in the fork yet, so only upstream code merged (and reviewed) in the fork is released.
 - Each fork release page links the changelog and lists the commits since the previous release.
 - The Action button names each certificate with a wrong file name and the name Android needs (rename a custom one to it).
+- Removing the module no longer deletes `/data/local/tmp/cert`: the module never imports from it, and the certificates the README asks to copy out of it stay there.
 
 ## v5.3
 
