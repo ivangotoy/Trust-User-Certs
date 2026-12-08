@@ -5,20 +5,7 @@
 # the WebUI calls. All commands print machine-readable "key=value" lines so the
 # UI needs exactly one root call per refresh instead of a dozen.
 #
-# Usage:
-#   service.sh                      boot flow (called by Magisk/KSU/APatch)
-#   service.sh --status             one-shot status dump
-#   service.sh --certs              user/custom certificates, base64 encoded
-#   service.sh --b64cmd             the base64 command the WebUI pipes its output through
-#   service.sh --log [lines]        tail of the service log
-#   service.sh --clear-log
-#   service.sh --force-inject
-#   service.sh --sync               (alias: --live-sync-trigger)
-#   service.sh --watch              run the watcher in the foreground
-#   service.sh --watch-start        spawn the watcher detached
-#   service.sh --watch-stop
-#   service.sh --config KEY VALUE   LIVE_SYNC=0|1, LOG_LEVEL=0|1|2
-#   service.sh --reset-fail
+# Usage: service.sh --help (the list is in usage() below).
 
 MODDIR="${0%/*}"
 case "$MODDIR" in
@@ -745,6 +732,26 @@ boot_flow() {
   fi
 }
 
+# ── Usage ─────────────────────────────────────────────────────────────────────
+usage() {
+  printf '%s\n' \
+    'Usage: service.sh [command]' \
+    '  (none)              boot flow (called by Magisk/KSU/APatch)' \
+    '  --status            one-shot status dump (key=value lines)' \
+    '  --certs             user/custom certificates, base64 encoded' \
+    '  --b64cmd            the base64 command the WebUI pipes its output through' \
+    '  --log [lines]       tail of the service log (default 400)' \
+    '  --clear-log         empty the service log' \
+    '  --force-inject      refresh the overlay, rebuilding it if verification fails' \
+    '  --sync              one Live Sync pass (alias: --live-sync-trigger)' \
+    '  --watch             run the Live Sync watcher in the foreground' \
+    '  --watch-start       spawn the watcher detached' \
+    '  --watch-stop        stop the watcher' \
+    '  --config KEY VALUE  LIVE_SYNC=0|1, LOG_LEVEL=0|1|2' \
+    '  --reset-fail        lift the bootloop guard' \
+    '  --help, -h          this text'
+}
+
 # ── Dispatch ──────────────────────────────────────────────────────────────────
 case "$1" in
   --status) cmd_status ;;
@@ -759,9 +766,14 @@ case "$1" in
   --watch-stop) cmd_watch_stop ;;
   --config) cmd_config "$2" "$3" ;;
   --reset-fail) cmd_reset_fail ;;
+  --help | -h)
+    usage
+    echo "rc=0"
+    ;;
   '') boot_flow ;;
   *)
     echo "unknown command: $1"
+    usage
     echo "rc=1"
     exit 1
     ;;
