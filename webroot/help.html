@@ -352,6 +352,7 @@
     <tr><td>Force Sync</td><td>one Live Sync pass (skipped while BLOCKED); also restarts the watcher if Live Sync is on but the watcher is gone</td></tr>
     <tr><td>Reset Fail Counter</td><td>clears the boot-loop guard</td></tr>
   </table></div>
+  <p>The <b>Action</b> button on the module's card in the root manager (Magisk v28+, KernelSU, APatch) shows the same status in text and runs one Force Sync. It never runs Force Inject, so it cannot lift the boot-loop guard. On plain Magisk it is the module's only button.</p>
 
   <h3>Log</h3>
   <p>Filterable by INFO / WARN / ERR / DBG. Log level <code>0</code> records errors only, <code>1</code> is normal, <code>2</code> adds debug detail.</p>
@@ -427,6 +428,7 @@
   <pre class="file">/data/adb/modules/trust-user-certs/
 ├── post-fs-data.sh    <span class="cm">early boot: inject (≤13) or defer (≥14)</span>
 ├── service.sh         <span class="cm">boot flow, Live Sync, command interface</span>
+├── action.sh          <span class="cm">Action button: status, then one sync</span>
 ├── sh/common.sh       <span class="cm">paths, logging, locks, tools</span>
 ├── sh/inject.sh       <span class="cm">staging, mounting, verification</span>
 ├── customize.sh       <span class="cm">installer</span>

@@ -24,6 +24,7 @@ Install and remove certificates the normal way in Android Settings; with Live Sy
 - **Removal propagates** - deleting a certificate removes it from the system store on the next sync, because the set is rebuilt from a pristine snapshot of the OS store
 - **Custom certificates** - a root-only drop-in directory, watched by Live Sync
 - **Web UI** - status, certificate list, Live Sync toggle, log level, actions, a filterable log and a built-in **help page**
+- **Action button** - in the root manager's module list (Magisk v28+, KernelSU, APatch): shows the status and runs one sync, also where there is no WebUI
 - **Bootloop protection** - the fail counter is cleared only after `sys.boot_completed`, so it reflects an actual survived boot
 - **Configurable exclusion rules** - by subject hash or by a substring of the certificate body (ships with an AdGuard rule)
 - **No unchecked dependencies** - `nsenter`, `setsid`, `nohup`, `pgrep`, `pkill`, `stat`, `base64`, `mkfifo`, `od`, `awk` and `md5sum` are resolved at runtime with a busybox fallback and, where possible, a pure-shell implementation
@@ -35,7 +36,7 @@ Install and remove certificates the normal way in Android Settings; with Live Sy
 - KernelSU, SukiSU-Ultra, APatch or Magisk
 - Android 7+ (SDK 24+)
 - A busybox with `inotifyd` for event-driven Live Sync - every current Magisk, KernelSU, SukiSU and APatch busybox has one. Without it Live Sync polls every 30 s
-- **The WebUI needs a root manager that provides the `ksu` JavaScript bridge** - KernelSU, SukiSU, APatch or MMRL. Plain Magisk has no built-in WebUI; the module itself works there, but the interface is only reachable through MMRL or KsuWebUIStandalone.
+- **The WebUI needs a root manager that provides the `ksu` JavaScript bridge** - KernelSU, SukiSU, APatch or MMRL. Plain Magisk has no built-in WebUI; the module itself works there, but the interface is only reachable through MMRL or KsuWebUIStandalone. The module's **Action** button (Magisk v28+) shows the status and runs one sync without it.
 
 Zygisk is **not** required. The module enters the zygote mount namespaces itself with `nsenter`.
 
@@ -146,6 +147,7 @@ PIDs from a file are never trusted on their own: a process counts as the watcher
 /data/adb/modules/trust-user-certs/
 ├── post-fs-data.sh     - early boot injection (Android <= 13) or defer flag
 ├── service.sh          - boot flow, Live Sync watcher, UI command interface
+├── action.sh           - the manager's Action button: status, then one sync
 ├── customize.sh        - installer
 ├── uninstall.sh        - cleanup and overlay teardown
 ├── sh/

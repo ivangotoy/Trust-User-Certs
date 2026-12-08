@@ -1,0 +1,57 @@
+# action.sh - the root manager's Action button: the status, then one sync.
+
+action_device() {
+  new_device "$1"
+  "$TUC_REAL_CP" "$TUC_REPO/action.sh" "$TUC_MOD/"
+}
+
+test_action_shows_the_status_and_syncs() {
+  action_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  user_cert other-ca.pem "$OTHER_HASH.0"
+  out=$(run_mod action.sh)
+  rc=$?
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_eq "$rc" 0 "exit code"
+  assert_grep "^TrustUserCerts v" "$TUC_ROOT/action.out" "version line"
+  assert_grep "^Status: PARTIAL - not every certificate is in the store$" "$TUC_ROOT/action.out" "state (status read before the sync)"
+  assert_grep "^Store: 4 certificates (apex)$" "$TUC_ROOT/action.out" "store line"
+  assert_grep "^User certificates: 1/2 trusted$" "$TUC_ROOT/action.out" "user line (status read before the sync)"
+  assert_grep "^Live Sync: off$" "$TUC_ROOT/action.out" "Live Sync line"
+  assert_grep "^Fail counter: 0/3$" "$TUC_ROOT/action.out" "fail counter line"
+  assert_grep "^Sync complete$" "$TUC_ROOT/action.out" "sync result"
+  assert_file "$TUC_APEX/$OTHER_HASH.0" "the new cert reached the store"
+  assert_grep "Manual sync" "$TUC_LOG" "the sync ran through service.sh --sync"
+  run_mod action.sh >"$TUC_ROOT/action.out"
+  assert_grep "^Status: WORKING$" "$TUC_ROOT/action.out" "state after the sync"
+  assert_grep "^User certificates: 2/2 trusted$" "$TUC_ROOT/action.out" "user line after the sync"
+}
+
+test_action_does_not_inject_while_blocked() {
+  action_device 33
+  user_cert test-ca.pem "$TEST_HASH.0"
+  echo 3 >"$TUC_DATA/boot_fail_count"
+  run_mod post-fs-data.sh
+  out=$(run_mod action.sh)
+  rc=$?
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_eq "$rc" 1 "exit code"
+  assert_grep "^Status: BLOCKED" "$TUC_ROOT/action.out" "state"
+  assert_grep "^Sync skipped - the bootloop guard is active" "$TUC_ROOT/action.out" "sync result"
+  assert_eq "$(cat "$TUC_MOUNTS")" "" "nothing mounted"
+  assert_file "$TUC_DATA/blocked" "the guard stays active"
+}
+
+test_action_reports_custom_certs_and_a_wrong_name() {
+  action_device 33
+  mkdir -p "$TUC_DATA/certs"
+  "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/other-ca.pem" "$TUC_DATA/certs/12345678.0"
+  run_mod post-fs-data.sh
+  out=$(run_mod action.sh)
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_grep "^Status: PARTIAL - 1 certificate(s) with a wrong file name$" "$TUC_ROOT/action.out" "state"
+  assert_grep "^Store: 4 certificates (system)$" "$TUC_ROOT/action.out" "store line"
+  assert_grep "^Custom certificates: 0/1 trusted$" "$TUC_ROOT/action.out" "custom line"
+}
