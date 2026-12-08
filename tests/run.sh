@@ -309,6 +309,51 @@ else
   skip "release zip (host-only: needs bash, python3 and unzip)"
 fi
 
+# -- release body (module-ci.sh release): the lines other tools parse (versionCode, sha256) stay as
+# they are; a changelog link and the commits since the previous release tag (the newest v* tag that is
+# an ancestor of the released commit, the CI's own update.json commits left out) follow. Real:
+# release_vc and the statements between the tag check and the draft request, cut from
+# .forgejo/module-ci.sh; run in a fixture repo.
+if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 \
+  && command -v git >/dev/null 2>&1; then
+  BDW="$TUC_WORK"/release-body; mkdir -p "$BDW/repo"
+  {
+    echo 'set -euo pipefail'
+    echo 'RUN_NUMBER=9 DESC= VC=21 ZIP_SHA=abc123 ZIP_NAME=Mod-v1-ci9.zip UPDATE_URL=https://forge.invalid/u.json'
+    echo 'SRC_SHA=$1 CHANGELOG_URL=$2'
+    sed -n '/^release_vc() {/,/^print(best)/p' "$TUC_REPO/.forgejo/module-ci.sh"
+    awk '/^\[ "\$\(http_code "\/tags\/\$TAG"\)" = 404 \]/ { on = 1; next } /^REQ="\$\(python3 -I -c .import json,sys;print\(json.dumps\(\{"tag_name"/ { exit } on' \
+      "$TUC_REPO/.forgejo/module-ci.sh"
+    echo 'printf "%s\n" "$BODY" > body'
+    echo 'python3 -I -c "import json,sys; print(json.dumps([{\"draft\": False, \"body\": sys.argv[1]}]))" "$BODY" | release_vc > vc'
+  } > "$BDW/body.sh"
+  bd_commit() { (cd "$BDW/repo" && printf '%s\n' "$1" >> f && git add f && git -c user.name=t -c user.email=t@example.invalid commit -qm "$1"); }
+  bd_run() { (cd "$BDW/repo" && bash "$BDW/body.sh" "$(git rev-parse HEAD)" "$1") > "$BDW/out" 2>&1; }
+  _bd_head='Built by module-release #9 from '
+  if ! grep -q '^BODY=' "$BDW/body.sh" || ! grep -q '^release_vc() {' "$BDW/body.sh"; then
+    ko "release body: BODY= statement or release_vc() not found in module-ci.sh"
+  elif ! (cd "$BDW/repo" && git init -q) || ! bd_commit "first"; then
+    ko "release body: fixture repo could not be created"
+  else
+    if bd_run "" && [ "$(sed -n 2,4p "$BDW/repo/body" | tr '\n' '|')" = "versionCode 21|sha256 abc123  Mod-v1-ci9.zip|updateJson https://forge.invalid/u.json|" ] \
+      && [ "$(wc -l < "$BDW/repo/body")" -eq 4 ] && [ "$(cat "$BDW/repo/vc")" = 21 ]; then
+      ok "release body: no previous tag, no changelog: the four lines as before"
+    else ko "release body: no tag: $(tr '\n' '|' < "$BDW/repo/body" 2>/dev/null) $(tail -n 2 "$BDW/out" | tr '\n' ' ')"; fi
+    git -C "$BDW/repo" tag v1-ci8
+    bd_commit "update.json: v1-ci8 (versionCode 20)" && bd_commit "fix the thing" && bd_commit "versionCode 99 in a subject" \
+      && bd_commit "update.json: v1-ci8b (versionCode 20)"
+    if bd_run "https://forge.invalid/raw/CHANGELOG.md" \
+      && [ "$(sed -n 1p "$BDW/repo/body" | cut -c1-${#_bd_head})" = "$_bd_head" ] \
+      && [ "$(sed -n 2,4p "$BDW/repo/body" | tr '\n' '|')" = "versionCode 21|sha256 abc123  Mod-v1-ci9.zip|updateJson https://forge.invalid/u.json|" ] \
+      && [ "$(sed -n '5,$p' "$BDW/repo/body" | tr '\n' '|')" = "Changelog: https://forge.invalid/raw/CHANGELOG.md||Changes since v1-ci8:|- versionCode 99 in a subject|- fix the thing|" ] \
+      && [ "$(cat "$BDW/repo/vc")" = 21 ]; then
+      ok "release body: changelog link and the commits since the previous tag, update.json commits left out, versionCode line unchanged"
+    else ko "release body: changes: $(tr '\n' '|' < "$BDW/repo/body" 2>/dev/null) vc=$(cat "$BDW/repo/vc" 2>/dev/null) $(tail -n 2 "$BDW/out" | tr '\n' ' ')"; fi
+  fi
+else
+  skip "release body (host-only: needs bash, python3 and git)"
+fi
+
 # -- release token (module-ci.sh release): the token is a shell variable of the script only; no
 # child (curl, git, python3, unzip) carries it in its environment. Real: the statements from the
 # RELEASE_TOKEN check through git_auth(), cut from .forgejo/module-ci.sh; stubbed: curl and git,

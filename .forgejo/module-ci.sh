@@ -3,7 +3,8 @@
 #
 #   module-ci.sh build <workdir>    no forge token: check that upstream is merged, build the zip
 #                                   (the build runs as an unprivileged user)
-#   module-ci.sh release <workdir>  forge token: version + updateJson into the zip,
+#   module-ci.sh release <workdir>  forge token: version + updateJson into the zip, release text
+#                                   (changelog link, commits since the previous release),
 #                                   draft -> upload -> download back and verify ->
 #                                   publish -> commit update.json
 # The release step runs this script and the config as fetched from the dispatched
@@ -300,6 +301,14 @@ trap cleanup EXIT
 [ "$(http_code "/tags/$TAG")" = 404 ] || die "tag $TAG exists (or the check failed)"
 BODY="$(printf 'Built by module-release #%s from %s (%s).\nversionCode %s\nsha256 %s  %s\nupdateJson %s' \
     "$RUN_NUMBER" "${SRC_SHA:0:12}" "${DESC:-fork main}" "$VC" "$ZIP_SHA" "$ZIP_NAME" "$UPDATE_URL")"
+# after the lines other tools parse: the changelog link, then what changed since the previous release
+# (the newest v* tag that is an ancestor of the released commit; the CI's own update.json commits are
+# left out). Every listed subject starts with "- ", so none can pass for a parsed line.
+PREV_TAG="$(git describe --tags --abbrev=0 --match 'v*' "$SRC_SHA" 2>/dev/null || true)"
+CHANGES=""
+[ -z "$PREV_TAG" ] || CHANGES="$(git log --no-merges --format='- %s' "$PREV_TAG..$SRC_SHA" | { grep -v '^- update\.json: ' || true; })"
+[ -z "$CHANGELOG_URL" ] || BODY="$BODY"$'\n'"Changelog: $CHANGELOG_URL"
+[ -z "$CHANGES" ] || BODY="$BODY"$'\n\n'"Changes since $PREV_TAG:"$'\n'"$CHANGES"
 REQ="$(python3 -I -c 'import json,sys;print(json.dumps({"tag_name":sys.argv[1],"target_commitish":"main","name":sys.argv[2],"body":sys.argv[3],"draft":True}))' "$TAG" "$ZIP_PREFIX $VERSION" "$BODY")"
 DRAFT_REQUESTED=1
 RELEASE_ID="$(api POST /releases -H 'Content-Type: application/json' -d "$REQ" | jget id)"
