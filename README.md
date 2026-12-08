@@ -289,7 +289,7 @@ Removing the module takes effect at the next reboot: the root manager removes it
 
 ## Tests
 
-`sh tests/run.sh` in the repository checks the module scripts (`sh -n`, and `mksh -n` / `toybox sh -n` when installed) and runs behaviour tests against stubbed device tools in a scratch directory. No device and no root are needed; nothing outside the scratch directory is touched. The `tests/` folder is not part of the module zip.
+`sh tests/run.sh` in the repository checks the module scripts (`sh -n`, and `mksh -n` / `toybox sh -n` when installed) and runs behaviour tests against stubbed device tools in a scratch directory. No device and no root are needed; nothing outside the scratch directory is touched. The `tests/` folder is not part of the module zip. The release build runs the same suite first and publishes nothing when it fails.
 
 ---
 

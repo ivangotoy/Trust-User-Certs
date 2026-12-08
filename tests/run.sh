@@ -310,6 +310,36 @@ EOF
     link_step out
     link_step hardlink-desc
     link_step hardlink-upstream-desc
+    # suite_step <passes|fails>: this repo's own module-ci.conf (without the upstream merge, so
+    # nothing is fetched); the tree's tests/run.sh is a stub that passes or fails. A failing suite
+    # must stop the build before a zip exists.
+    suite_step() {
+        _b="$BW/suite-$1"; mkdir -p "$_b/.forgejo" "$_b/tests"
+        cp "$TUC_REPO/.forgejo/module-ci.sh" "$_b/.forgejo/"
+        sed 's/^UPSTREAM_URL=.*/UPSTREAM_URL=/' "$TUC_REPO/.forgejo/module-ci.conf" > "$_b/.forgejo/module-ci.conf"
+        (cd "$TUC_REPO" && cp -R META-INF sh webroot customize.sh module.prop post-fs-data.sh service.sh uninstall.sh \
+            trust-user-certs.png "$_b/") || { ko "release build suite $1: pack files could not be copied"; return; }
+        [ -f "$TUC_REPO/action.sh" ] && cp "$TUC_REPO/action.sh" "$_b/"
+        if [ "$1" = passes ]; then _x=0; else _x=1; fi
+        printf 'echo "stub suite ran"\nexit %s\n' "$_x" > "$_b/tests/run.sh"
+        (cd "$_b" && git init -q && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm t) > /dev/null 2>&1
+        _rc=0
+        (cd "$_b" && env PATH="$BW/bin:$PATH" SETPRIV_LOG="$_b/setpriv.log" SERVER_URL=https://forge.invalid \
+            REPOSITORY=owner/repo BASE_SHA="$(git rev-parse HEAD)" bash .forgejo/module-ci.sh build "$_b") > "$_b/out.log" 2>&1 || _rc=$?
+        if [ "$1" = passes ] && [ "$_rc" = 0 ] && [ -f "$_b/.ci-out/module.zip" ] && grep -q 'stub suite ran' "$_b/out.log"; then
+            ok "release build: a passing suite, then the zip"
+        elif [ "$1" = fails ] && [ "$_rc" != 0 ] && [ ! -e "$_b/.ci-out/module.zip" ] && grep -q 'stub suite ran' "$_b/out.log"; then
+            ok "release build: a failing suite stops the build before the zip"
+        else
+            ko "release build suite $1 (rc=$_rc, zip: $([ -e "$_b/.ci-out/module.zip" ] && echo yes || echo no)): $(tail -n 2 "$_b/out.log" | tr '\n' ' ')"
+        fi
+    }
+    if command -v zip >/dev/null 2>&1; then
+        suite_step passes
+        suite_step fails
+    else
+        skip "release build suite gate (no zip)"
+    fi
 fi
 
 # the job builds the dispatched commit even when main has moved since: the steps whose run text
