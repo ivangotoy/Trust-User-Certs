@@ -35,6 +35,7 @@
 - The WebUI labels log level 0 "errors only" instead of "off": errors are still logged at that level, as the help page says.
 - An Action button in the root manager (Magisk v28+, KernelSU, APatch), from the new `action.sh`: it shows the status and runs one sync, so plain Magisk without a WebUI gets both. It never lifts the bootloop guard.
 - `service.sh --help` (or `-h`) lists every command; an unknown command prints the same list before `rc=1`.
+- Only regular files in Android's user certificate folder are staged. Before, a link there was followed, so the file it pointed at (any file root can read) was copied into the trust store every app can read; a link under a stock certificate's name replaced that certificate.
 
 ## v5.3
 

@@ -8,8 +8,9 @@
 # <dst> with the size it has in the last source holding that name (a later
 # source overrides an earlier one, as the copies do). Prints every name that
 # is missing or has another size. A full /data or tmpfs can leave a file out,
-# empty or cut part way. One wc per directory and one awk in all; without any
-# awk, a slower loop with one wc per file.
+# empty or cut part way. A link is no file of its source (the copies skip one
+# in the user dir). One wc per directory and one awk in all; without any awk,
+# a slower loop with one wc per file.
 sizes_match() {
   _sm_dst="$1"
   shift
@@ -19,11 +20,11 @@ sizes_match() {
       _sm_s="$1"
       shift
       for _sm_f in "$_sm_s"/*; do
-        [ -f "$_sm_f" ] || continue
+        [ -f "$_sm_f" ] && [ ! -L "$_sm_f" ] || continue
         _sm_n="${_sm_f##*/}"
         _sm_later=0
         for _sm_l in "$@"; do
-          [ -f "$_sm_l/$_sm_n" ] && { _sm_later=1; break; }
+          [ -f "$_sm_l/$_sm_n" ] && [ ! -L "$_sm_l/$_sm_n" ] && { _sm_later=1; break; }
         done
         [ "$_sm_later" = 1 ] && continue
         if [ ! -f "$_sm_dst/$_sm_n" ] ||
@@ -37,7 +38,15 @@ sizes_match() {
     return "$_sm_rc"
   fi
   _sm_out=$({
-    for _sm_d in "$@"; do wc -c "$_sm_d"/* 2>/dev/null; done
+    for _sm_d in "$@"; do
+      (
+        set --
+        for _sm_f in "$_sm_d"/*; do
+          [ -f "$_sm_f" ] && [ ! -L "$_sm_f" ] && set -- "$@" "$_sm_f"
+        done
+        [ $# -eq 0 ] || wc -c "$@" 2>/dev/null
+      )
+    done
     echo '--'
     wc -c "$_sm_dst"/* 2>/dev/null
   } | $CMD_AWK '
@@ -60,7 +69,7 @@ sizes_match() {
   if [ "$_sm_rc" -ne 0 ]; then
     _sm_out=$(printf '%s\n' "$_sm_out" | while IFS= read -r _sm_n; do
       for _sm_d in "$@"; do
-        [ -f "$_sm_d/$_sm_n" ] && { printf '%s\n' "$_sm_n"; break; }
+        [ -f "$_sm_d/$_sm_n" ] && [ ! -L "$_sm_d/$_sm_n" ] && { printf '%s\n' "$_sm_n"; break; }
       done
     done)
     _sm_rc=0
@@ -168,7 +177,7 @@ remove_conflicting_certs() {
         # The certificate it shadowed under that name (a stock one, or the
         # user one a custom one replaced) is staged again.
         for _rc_low in "$USER_CERT_DIR" "$_rc_stock"; do
-          [ "$_rc_low" != "$_rc_src" ] && [ -f "$_rc_low/$_rc_base" ] || continue
+          [ "$_rc_low" != "$_rc_src" ] && [ -f "$_rc_low/$_rc_base" ] && [ ! -L "$_rc_low/$_rc_base" ] || continue
           [ "$_rc_low" = "$USER_CERT_DIR" ] && rule_subject_match "$_rc_low/$_rc_base" >/dev/null && continue
           # The live store (no snapshot) can hold the excluded cert itself.
           [ "$_rc_low" != "$BASE_CERT_DIR" ] && cmp -s "$_rc_low/$_rc_base" "$_rc_f" 2>/dev/null && continue
@@ -282,7 +291,17 @@ stage_certs() {
   fi
 
   if dir_has_files "$USER_CERT_DIR"; then
-    cp -f "$USER_CERT_DIR"/* "$CERT_STAGE"/ 2>/dev/null
+    # Regular files only: Android (uid system) owns this dir, and cp follows a
+    # link - root would copy its target, any root-only file, into the store
+    # every app reads (a FIFO would block the copy).
+    for _sc_f in "$USER_CERT_DIR"/*; do
+      if [ -f "$_sc_f" ] && [ ! -L "$_sc_f" ]; then
+        cp -f "$_sc_f" "$CERT_STAGE"/ 2>/dev/null
+      elif [ -e "$_sc_f" ] || [ -L "$_sc_f" ]; then
+        log_warn "User cert '${_sc_f##*/}' is not a regular file - skipped"
+      fi
+    done
+    unset _sc_f
     log_debug "User certs staged: $(count_files "$USER_CERT_DIR")"
   else
     log_debug "No user certificates present"
