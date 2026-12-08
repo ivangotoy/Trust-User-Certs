@@ -9,6 +9,7 @@
 #   service.sh                      boot flow (called by Magisk/KSU/APatch)
 #   service.sh --status             one-shot status dump
 #   service.sh --certs              user/custom certificates, base64 encoded
+#   service.sh --b64cmd             the base64 command the WebUI pipes its output through
 #   service.sh --log [lines]        tail of the service log
 #   service.sh --clear-log
 #   service.sh --force-inject
