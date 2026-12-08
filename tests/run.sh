@@ -236,6 +236,79 @@ else
   skip "release versionCode (host-only: needs bash, python3 and git)"
 fi
 
+# -- release zip (module-ci.sh release): version, versionCode and updateJson written into the built
+# zip's module.prop (a duplicate key dropped, a missing one added), the tag and zip name, the module.prop
+# hash replaced in a verify entry and a .sha256 sidecar, a stale sidecar refused. Real: log/die/prop_get/
+# sha and the statements from the built.prop read to VERSION=, and from TAG= to the zip sha256 log line,
+# cut from .forgejo/module-ci.sh; run on fixture zips. Nothing is fetched or published.
+if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 \
+  && command -v unzip >/dev/null 2>&1; then
+  ZW="$TUC_WORK"/release-zip; mkdir -p "$ZW"
+  {
+    echo 'set -euo pipefail'
+    echo 'SERVER_URL=https://forge.invalid REPOSITORY=example/mod ZIP_PREFIX=Mod UPDATE_JSON_PATH=.forgejo/update.json'
+    echo 'CHANGELOG_PATH= SRC_SHA=0123456789abcdef0123456789abcdef01234567 RUN_NUMBER=7 REL=$1 VC=21'
+    sed -n '/^log() {/p; /^die() {/p; /^prop_get() {/p; /^sha() {/p' "$TUC_REPO/.forgejo/module-ci.sh"
+    sed -n '/^unzip -p "\$REL\/module.zip" module.prop > "\$REL\/built.prop"/,/^VERSION="/p' "$TUC_REPO/.forgejo/module-ci.sh"
+    sed -n '/^TAG="\$(printf/,/^log "zip \$ZIP_NAME sha256/p' "$TUC_REPO/.forgejo/module-ci.sh"
+    echo 'printf "%s\n" "$TAG" "$ZIP_NAME" "$ZIP_SHA" > "$REL/result"'
+  } > "$ZW/zip.sh"
+  # fixture zip: module.prop, service.sh and extra <name>=<text> entries (@H@: sha256 of that module.prop,
+  # @S@: sha256 of service.sh)
+  cat > "$ZW/mk.py" <<'EOF'
+import hashlib, sys, zipfile
+dst, prop, extra = sys.argv[1], sys.argv[2].encode(), sys.argv[3:]
+h = hashlib.sha256(prop).hexdigest()
+s = hashlib.sha256(b"echo service\n").hexdigest()
+with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("module.prop", prop)
+    z.writestr("service.sh", b"echo service\n")
+    for e in extra:
+        n, t = e.split("=", 1)
+        z.writestr(n, t.replace("@H@", h).replace("@S@", s).encode())
+EOF
+  # zw_case <dir> <module.prop text> [<name>=<text> ...]: builds $ZW/<dir>/module.zip, runs the cut statements
+  zw_case() {
+    _d="$ZW/$1"; shift; mkdir -p "$_d"
+    python3 -I "$ZW/mk.py" "$_d/module.zip" "$@" && bash "$ZW/zip.sh" "$_d" > "$_d/out" 2>&1
+  }
+  zw_prop() { unzip -p "$ZW/$1/$2" module.prop; }
+  if ! grep -q '^VERSION="' "$ZW/zip.sh" || ! grep -q '^TAG="' "$ZW/zip.sh" || ! grep -q '^ZIP_SHA=' "$ZW/zip.sh" \
+    || ! grep -q '^prop_get() {' "$ZW/zip.sh"; then
+    ko "release zip: VERSION=/TAG=/ZIP_SHA= statements or prop_get() not found in module-ci.sh"
+  else
+    U=https://forge.invalid/example/mod/raw/branch/main/.forgejo/update.json
+    if zw_case ci "$(printf 'id=mod\nversion=v5.4-ci18\nversionCode=10\nversionCode=99\nupdateJson=https://example.invalid/u.json\nauthor=a')" \
+      && [ "$(zw_prop ci Mod-v5.4-ci7.zip)" = "$(printf 'id=mod\nversion=v5.4-ci7\nversionCode=21\nupdateJson=%s\nauthor=a' "$U")" ] \
+      && [ "$(sed -n 1,2p "$ZW/ci/result" | tr '\n' ' ')" = "v5.4-ci7 Mod-v5.4-ci7.zip " ] \
+      && [ "$(sed -n 3p "$ZW/ci/result")" = "$(sha256sum "$ZW/ci/Mod-v5.4-ci7.zip" | cut -d' ' -f1)" ] \
+      && [ "$(unzip -p "$ZW/ci/Mod-v5.4-ci7.zip" service.sh)" = "echo service" ]; then
+      ok "release zip: version, versionCode and updateJson rewritten, duplicate key dropped, tag and sha256"
+    else ko "release zip: rewrite: $(tail -n 2 "$ZW/ci/out" | tr '\n' ' ') $(zw_prop ci Mod-v5.4-ci7.zip 2>/dev/null | tr '\n' ' ')"; fi
+    if zw_case fork "$(printf 'id=mod\nversion=v1.0-fork2\nversionCode=3')" \
+      && [ "$(zw_prop fork Mod-v1.0-ci7.zip)" = "$(printf 'id=mod\nversion=v1.0-ci7\nversionCode=21\nupdateJson=%s' "$U")" ]; then
+      ok "release zip: -forkN suffix replaced, missing updateJson added"
+    else ko "release zip: fork suffix: $(tail -n 2 "$ZW/fork/out" | tr '\n' ' ')"; fi
+    if zw_case odd "$(printf 'version=My Mod 2\nversionCode=1\nupdateJson=x')" \
+      && [ "$(sed -n 1,2p "$ZW/odd/result" | tr '\n' ' ')" = "vMy-Mod-2-ci7 Mod-vMy-Mod-2-ci7.zip " ]; then
+      ok "release zip: a version with spaces gives a clean v-prefixed tag"
+    else ko "release zip: tag of 'My Mod 2': $(cat "$ZW/odd/result" "$ZW/odd/out" 2>/dev/null | tr '\n' ' ')"; fi
+    if zw_case side "$(printf 'version=v2\nversionCode=1\nupdateJson=x')" 'module.prop.sha256=@H@' 'verify.sh=want @H@ module.prop' \
+      'service.sh.sha256=@S@' \
+      && _n=$(zw_prop side Mod-v2-ci7.zip | sha256sum | cut -d' ' -f1) \
+      && [ "$(unzip -p "$ZW/side/Mod-v2-ci7.zip" module.prop.sha256)" = "$_n" ] \
+      && [ "$(unzip -p "$ZW/side/Mod-v2-ci7.zip" verify.sh)" = "want $_n module.prop" ]; then
+      ok "release zip: module.prop hash replaced in a sidecar and a verify entry"
+    else ko "release zip: hash entries: $(tail -n 2 "$ZW/side/out" | tr '\n' ' ')"; fi
+    if ! zw_case stale "$(printf 'version=v2\nversionCode=1\nupdateJson=x')" 'service.sh.sha256=0000' \
+      && grep -q 'sidecar service.sh.sha256 does not match service.sh' "$ZW/stale/out" && [ ! -e "$ZW/stale/result" ]; then
+      ok "release zip: a stale .sha256 sidecar stops the release"
+    else ko "release zip: stale sidecar not refused: $(tail -n 2 "$ZW/stale/out" | tr '\n' ' ')"; fi
+  fi
+else
+  skip "release zip (host-only: needs bash, python3 and unzip)"
+fi
+
 # -- release token (module-ci.sh release): the token is a shell variable of the script only; no
 # child (curl, git, python3, unzip) carries it in its environment. Real: the statements from the
 # RELEASE_TOKEN check through git_auth(), cut from .forgejo/module-ci.sh; stubbed: curl and git,
