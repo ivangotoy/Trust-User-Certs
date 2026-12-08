@@ -9,6 +9,13 @@ un_child() {
   echo $!
 }
 
+# un_named <pid> <text> - waits up to ~5 s until the child's argv holds
+# <text> (between fork and exec it still shows the parent's).
+un_named() {
+  _i=0
+  until grep -q -F -- "$2" "/proc/$1/cmdline" 2>/dev/null || [ "$_i" -ge 50 ]; do /bin/sleep 0.1; _i=$((_i + 1)); done
+}
+
 # un_alive <pid> - exists and is not a zombie.
 un_alive() {
   _s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
@@ -30,7 +37,8 @@ test_uninstall_stops_the_watcher_and_its_inotifyd() {
   i=$(un_child inotifyd - "$TUC_ROOT/data/misc/user/0:nydm")
   echo "$w" >"$TUC_DATA/watcher.pid"
   echo "$i" >"$TUC_DATA/inotifyd.pid"
-  /bin/sleep 0.2
+  un_named "$w" "trust-user-certs/service.sh"
+  un_named "$i" "inotifyd"
   run_uninstall
   un_gone "$w" || fail "watcher still running"
   un_gone "$i" || fail "inotifyd still running"
@@ -44,7 +52,8 @@ test_uninstall_leaves_processes_that_are_not_ours() {
   b=$(un_child inotifyd - /elsewhere:nydm)
   echo "$a" >"$TUC_DATA/watcher.pid"
   echo "$b" >"$TUC_DATA/inotifyd.pid"
-  /bin/sleep 0.2
+  un_named "$a" "other-module/service.sh"
+  un_named "$b" "inotifyd"
   run_uninstall
   /bin/sleep 0.3
   un_alive "$a" || fail "a process named in watcher.pid but not ours was signalled"
