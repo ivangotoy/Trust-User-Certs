@@ -454,6 +454,55 @@ else
   skip "release signing (host-only: needs bash, git, base64 and an openssl with Ed25519)"
 fi
 
+# -- release signature upload (module-ci.sh release): the .sig is uploaded next to the zip, downloaded
+# back and compared before the publish; one that comes back different stops the release. Real: log/die/
+# jget/api and the statements from SIG_ID= to the back.sig compare, cut from .forgejo/module-ci.sh (which
+# must come before the publish PATCH); stubbed: curl (fake forge at https://forge.invalid).
+if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  UW="$TUC_WORK"/release-sigup; mkdir -p "$UW/bin"
+  {
+    echo 'set -euo pipefail'
+    echo 'API=https://forge.invalid/api/v1/repos/example/mod RELEASE_ID=7 REL=$1 SIG_NAME=Mod-v1-ci9.zip.sig'
+    echo 'AUTH_DIR=$(mktemp -d) AUTH_H=$AUTH_DIR/header; : > "$AUTH_H"'
+    sed -n '/^log() {/p; /^die() {/p; /^jget() {/,/^print(d)/p; /^api() {/,/^}/p' "$TUC_REPO/.forgejo/module-ci.sh"
+    sed -n '/^SIG_ID="\$(api POST/,/^cmp -s "\$REL\/back.sig"/p' "$TUC_REPO/.forgejo/module-ci.sh"
+    echo 'echo "compared ok"'
+  } > "$UW/up.sh"
+  # fake curl: POST answers an asset id, GET of the asset its download URL, a download (-o) writes
+  # $SIG_BACK into the file; every call is logged as "METHOD URL"
+  cat > "$UW/bin/curl" <<EOF
+#!/bin/sh
+m=GET; p=; o=; for a in "\$@"; do [ "\$p" = -X ] && m=\$a; [ "\$p" = -o ] && o=\$a; p=\$a; u=\$a; done
+echo "\$m \$u" >> "$UW/calls"
+if [ -n "\$o" ]; then printf '%s' "\$SIG_BACK" > "\$o"; exit 0; fi
+case "\$m" in
+  POST) printf '{"id": 9}' ;;
+  GET) printf '{"browser_download_url": "https://forge.invalid/dl/Mod-v1-ci9.zip.sig"}' ;;
+esac
+EOF
+  chmod 755 "$UW/bin/curl"
+  printf 'sig-bytes' > "$UW/Mod-v1-ci9.zip.sig"
+  _up_cmp=$(grep -n '^cmp -s "\$REL/back.sig"' "$TUC_REPO/.forgejo/module-ci.sh" | cut -d: -f1)
+  _up_pub=$(grep -n '^api PATCH "/releases/\$RELEASE_ID"' "$TUC_REPO/.forgejo/module-ci.sh" | cut -d: -f1)
+  if ! grep -q '^SIG_ID=' "$UW/up.sh" || ! grep -q '^cmp -s "\$REL/back.sig"' "$UW/up.sh" || [ -z "$_up_pub" ] \
+    || [ "${_up_cmp:-0}" -ge "$_up_pub" ]; then
+    ko "release signature upload: SIG_ID=/back.sig statements not found before the publish PATCH in module-ci.sh"
+  else
+    : > "$UW/calls"
+    if env PATH="$UW/bin:$PATH" TMPDIR="$UW" SIG_BACK=sig-bytes bash "$UW/up.sh" "$UW" > "$UW/err" 2>&1 \
+      && grep -q 'compared ok' "$UW/err" && grep -q '^POST https://forge.invalid/api/v1/repos/example/mod/releases/7/assets?name=Mod-v1-ci9.zip.sig' "$UW/calls"; then
+      ok "release signature upload: the .sig is uploaded as its own asset and comes back the same"
+    else ko "release signature upload: good round trip: $(tr '\n' ';' < "$UW/calls") $(tail -n 1 "$UW/err")"; fi
+    : > "$UW/calls"
+    if ! env PATH="$UW/bin:$PATH" TMPDIR="$UW" SIG_BACK=other-bytes bash "$UW/up.sh" "$UW" > "$UW/err" 2>&1 \
+      && grep -q 'downloaded signature differs' "$UW/err" && ! grep -q 'compared ok' "$UW/err"; then
+      ok "release signature upload: a signature that comes back different stops the release before the publish"
+    else ko "release signature upload: different download not refused: $(tail -n 1 "$UW/err")"; fi
+  fi
+else
+  skip "release signature upload (host-only: needs bash and python3)"
+fi
+
 # build step (module-ci.sh build): whatever the build user started is killed after the build,
 # failed or not. setpriv and chown are stubs: the stub records a kill and never runs it (here the
 # test user may well be the build uid, and `kill -9 -1` would end this session).
