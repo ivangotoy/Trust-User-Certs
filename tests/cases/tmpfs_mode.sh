@@ -98,3 +98,23 @@ test_fallback_tmpfs_that_stays_open_is_unmounted() {
   assert_no_file "$TUC_SYS/$TEST_HASH.0" "nothing copied in"
   assert_eq "$(stat_of INJECT_OK)" 0 "inject not ok"
 }
+
+# A file added to the plain tmpfs before it was made 0755 (another uid racing
+# the chmod) must never reach the trust store: a fallback tmpfs that is not
+# empty is taken off again.
+test_fallback_tmpfs_with_a_planted_file_is_unmounted() {
+  for sdk in 33 34; do
+    new_device "$sdk"
+    user_cert test-ca.pem "$TEST_HASH.0"
+    printf '%s\n' 'mount() { command mount "$@" || return; case "$*" in "-t tmpfs tmpfs "*) printf "planted\n" >"$4/deadbeef.0" ;; esac; }' >"$TUC_ROOT/hooks.sh"
+    TUC_MOUNT_FAIL=mode
+    export TUC_MOUNT_FAIL
+    run_mod post-fs-data.sh
+    [ "$sdk" = 34 ] && run_mod service.sh
+    if [ "$sdk" = 33 ]; then store=$TUC_SYS; else store=$TUC_APEX; fi
+    assert_no_file "$store/deadbeef.0" "SDK $sdk: planted file in the store"
+    assert_file "$store/0000000a.0" "SDK $sdk: stock store kept"
+    assert_eq "$(grep -c -e " $TUC_SYS " -e " $TUC_ROOT/mnt/tuc_stage " "$TUC_MOUNTS")" 0 "SDK $sdk: no tmpfs left"
+    assert_eq "$(stat_of INJECT_OK)" 0 "SDK $sdk: inject not ok"
+  done
+}

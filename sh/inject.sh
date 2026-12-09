@@ -449,11 +449,13 @@ verify_inject() {
 # mount_tmpfs <dir> - a tmpfs that is 0755 from the start: the default 1777
 # would let any uid add a file until fix_permissions runs. A mount that
 # refuses the option gets the plain call, made 0755 before anything is copied
-# in; a tmpfs that cannot be is unmounted again and the mount counts as failed.
+# in. It must then be empty: until the chmod any uid could add a file. One
+# that cannot be made 0755 or is not empty is unmounted again and the mount
+# counts as failed.
 mount_tmpfs() {
   mount -t tmpfs -o mode=0755 tmpfs "$1" 2>/dev/null && return 0
   mount -t tmpfs tmpfs "$1" 2>/dev/null || return 1
-  chmod 0755 "$1" 2>/dev/null && return 0
+  chmod 0755 "$1" 2>/dev/null && ! dir_has_files "$1" && return 0
   umount "$1" 2>/dev/null
   return 1
 }

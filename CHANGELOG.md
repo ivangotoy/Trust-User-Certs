@@ -41,7 +41,7 @@
 - The Action button names each certificate with a wrong file name and the name Android needs (rename a custom one to it).
 - The README, the help page and the blocked-boot log line give `service.sh --reset-fail` as the command that lifts the bootloop guard. They gave `echo 0 > boot_fail_count`, which lifts it only at the next boot: until then Live Sync and Force Sync kept skipping.
 - Removing the module no longer deletes `/data/local/tmp/cert`: the module never imports from it, and the certificates the README asks to copy out of it stay there.
-- Where `mount` refuses the tmpfs mode option, the plain tmpfs (mode 1777, writable by any app) is set to 0755 before any certificate is copied into it; one that cannot be set is unmounted again and nothing is injected. Before, it stayed 1777 until the copy was done.
+- Where `mount` refuses the tmpfs mode option, the plain tmpfs (mode 1777, writable by any app) is set to 0755 before any certificate is copied into it; one that cannot be set, or that already holds a file, is unmounted again and nothing is injected. Before, it stayed 1777 until the copy was done.
 
 ## v5.3
 
