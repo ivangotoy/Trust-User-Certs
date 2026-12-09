@@ -398,15 +398,15 @@ if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1; then
     echo 'git_auth version > /dev/null'
   } > "$EW/env.sh"
   for t in curl git; do
-    printf '#!/bin/sh\nif [ -n "${RELEASE_TOKEN+x}${RELEASE_SIGN_KEY+x}" ]; then echo "%s secret-in-env"; else echo "%s clean"; fi >> "%s"\n' "$t" "$t" "$EW/calls" > "$EW/bin/$t"
+    printf '#!/bin/sh\nif [ -n "${RELEASE_TOKEN+x}${RELEASE_SIGN_KEY+x}${FORGEJO_TOKEN+x}${GITHUB_TOKEN+x}" ]; then echo "%s secret-in-env"; else echo "%s clean"; fi >> "%s"\n' "$t" "$t" "$EW/calls" > "$EW/bin/$t"
     chmod 755 "$EW/bin/$t"
   done
   : > "$EW/calls"
   if ! grep -q '^git_auth() {' "$EW/env.sh" || ! grep -q '^api() {' "$EW/env.sh"; then
     ko "release token: RELEASE_TOKEN check, api() or git_auth() not found in module-ci.sh"
-  elif env PATH="$EW/bin:$PATH" TMPDIR="$EW" RELEASE_TOKEN=fixture-token RELEASE_SIGN_KEY=fixture-key RUN_NUMBER=7 bash "$EW/env.sh" > "$EW/err" 2>&1 \
+  elif env PATH="$EW/bin:$PATH" TMPDIR="$EW" FORGEJO_TOKEN="$(printf 'fixture-%s' forge)" GITHUB_TOKEN="$(printf 'fixture-%s' gh)" RELEASE_TOKEN=fixture-token RELEASE_SIGN_KEY=fixture-key RUN_NUMBER=7 bash "$EW/env.sh" > "$EW/err" 2>&1 \
     && [ "$(sort "$EW/calls" | tr '\n' ' ')" = "curl clean git clean " ]; then
-    ok "release token: curl and git run without RELEASE_TOKEN or RELEASE_SIGN_KEY in their environment"
+    ok "release token: curl and git run without RELEASE_TOKEN, RELEASE_SIGN_KEY, FORGEJO_TOKEN or GITHUB_TOKEN in their environment"
   else
     ko "release token: in a child's environment: $(tr '\n' ' ' < "$EW/calls") $(tail -n 1 "$EW/err")"
   fi

@@ -153,7 +153,9 @@ fi
 : "${RELEASE_TOKEN:?}" "${RUN_NUMBER:?}"
 # the token stays a shell variable: no child process (curl, git, python3, unzip) gets it in its
 # environment
-export -n RELEASE_TOKEN
+# nor does the forge's automatic token (FORGEJO_TOKEN, GITHUB_TOKEN, in every step's environment),
+# which is not used here at all: every *TOKEN* variable loses its export
+for v in $(compgen -e); do case "$v" in *TOKEN*) export -n "$v" ;; esac; done
 # the release signing key (one-line base64 of an Ed25519 private key PEM): none, no release. It stays a
 # shell variable like the token and reaches a file only for the openssl call
 : "${RELEASE_SIGN_KEY:?the release signing key is missing: no release without a signature}"
