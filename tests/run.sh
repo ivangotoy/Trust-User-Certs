@@ -304,6 +304,13 @@ EOF
       && grep -q 'sidecar service.sh.sha256 does not match service.sh' "$ZW/stale/out" && [ ! -e "$ZW/stale/result" ]; then
       ok "release zip: a stale .sha256 sidecar stops the release"
     else ko "release zip: stale sidecar not refused: $(tail -n 2 "$ZW/stale/out" | tr '\n' ' ')"; fi
+    # prop_get under pipefail: a reader that stops after the first line (head) leaves the writer to die of
+    # SIGPIPE (exit 141) once the matches fill more than one write; every duplicate is read, the first wins
+    _dup=$(printf 'id=mod\nversion=v5.4-ci18\nversionCode=10'; i=0; while [ "$i" -lt 6000 ]; do printf '\nversion=v0-ci1'; i=$((i + 1)); done)
+    if zw_case dup "$_dup" \
+      && [ "$(zw_prop dup Mod-v5.4-ci7.zip)" = "$(printf 'id=mod\nversion=v5.4-ci7\nversionCode=21\nupdateJson=%s' "$U")" ]; then
+      ok "release zip: thousands of duplicate version= lines: the first is read, no SIGPIPE"
+    else ko "release zip: duplicate lines: $(tail -n 2 "$ZW/dup/out" | tr '\n' ' ')"; fi
   fi
 else
   skip "release zip (host-only: needs bash, python3 and unzip)"
