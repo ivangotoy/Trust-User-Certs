@@ -55,6 +55,14 @@ Other devices, ROMs and root managers are supported by design but have not been 
 3. Reboot
 4. Open the module UI from the manager - **HELP** in the top right explains everything below
 
+Fork releases after v5.4-ci22 carry a detached Ed25519 signature `Trust-User-Certs-<version>.zip.sig` next to the zip. Verify a downloaded zip with the public key [`release-signing.pub`](release-signing.pub) from this repository (OpenSSL 3.0 or newer):
+
+```sh
+openssl pkeyutl -verify -rawin -pubin -inkey release-signing.pub -in Trust-User-Certs-<version>.zip -sigfile Trust-User-Certs-<version>.zip.sig
+```
+
+It prints `Signature Verified Successfully` for an untouched zip. The private key exists only as a secret of the fork's release CI, so the signature proves the zip came from that CI; it does not protect against a compromise of the forge or its CI themselves.
+
 <img width="300" alt="Trust-User-Certs" src="https://raw.githubusercontent.com/nikakvo/Trust-User-Certs/main/Trust-User-Certs.jpg" />
 
 ---

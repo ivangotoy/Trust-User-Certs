@@ -376,20 +376,82 @@ if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1; then
     echo 'git_auth version > /dev/null'
   } > "$EW/env.sh"
   for t in curl git; do
-    printf '#!/bin/sh\nif [ -n "${RELEASE_TOKEN+x}" ]; then echo "%s token-in-env"; else echo "%s clean"; fi >> "%s"\n' "$t" "$t" "$EW/calls" > "$EW/bin/$t"
+    printf '#!/bin/sh\nif [ -n "${RELEASE_TOKEN+x}${RELEASE_SIGN_KEY+x}" ]; then echo "%s secret-in-env"; else echo "%s clean"; fi >> "%s"\n' "$t" "$t" "$EW/calls" > "$EW/bin/$t"
     chmod 755 "$EW/bin/$t"
   done
   : > "$EW/calls"
   if ! grep -q '^git_auth() {' "$EW/env.sh" || ! grep -q '^api() {' "$EW/env.sh"; then
     ko "release token: RELEASE_TOKEN check, api() or git_auth() not found in module-ci.sh"
-  elif env PATH="$EW/bin:$PATH" TMPDIR="$EW" RELEASE_TOKEN=fixture-token RUN_NUMBER=7 bash "$EW/env.sh" > "$EW/err" 2>&1 \
+  elif env PATH="$EW/bin:$PATH" TMPDIR="$EW" RELEASE_TOKEN=fixture-token RELEASE_SIGN_KEY=fixture-key RUN_NUMBER=7 bash "$EW/env.sh" > "$EW/err" 2>&1 \
     && [ "$(sort "$EW/calls" | tr '\n' ' ')" = "curl clean git clean " ]; then
-    ok "release token: curl and git run without RELEASE_TOKEN in their environment"
+    ok "release token: curl and git run without RELEASE_TOKEN or RELEASE_SIGN_KEY in their environment"
   else
     ko "release token: in a child's environment: $(tr '\n' ' ' < "$EW/calls") $(tail -n 1 "$EW/err")"
   fi
+  # no signing key: the release stops before any forge call (no draft, no tag)
+  : > "$EW/calls"
+  if grep -q '^: "\${RELEASE_SIGN_KEY:?' "$EW/env.sh" \
+    && ! env PATH="$EW/bin:$PATH" TMPDIR="$EW" RELEASE_TOKEN=fixture-token RUN_NUMBER=7 bash "$EW/env.sh" > "$EW/err" 2>&1 \
+    && [ ! -s "$EW/calls" ] && grep -q 'release signing key is missing' "$EW/err"; then
+    ok "release signing: no signing key stops the release before any forge call"
+  else
+    ko "release signing: a missing key did not stop the release: $(tr '\n' ' ' < "$EW/calls") $(tail -n 1 "$EW/err")"
+  fi
 else
   skip "release token environment (host-only: needs bash)"
+fi
+
+# -- release signing (module-ci.sh release): the zip gets a detached Ed25519 signature made with the key
+# from RELEASE_SIGN_KEY (one-line base64 of a PEM), checked against the public key of the released
+# commit; the key file is gone afterwards and openssl never has the key in its environment; a key that
+# does not match the committed public key, or is no base64, stops the release. Real: log/die and the
+# statements from SIG_NAME= to the "signed" log line, cut from .forgejo/module-ci.sh; run in a fixture
+# repo with throwaway keys made here; openssl is wrapped to record its environment.
+if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1 && command -v git >/dev/null 2>&1 \
+  && command -v openssl >/dev/null 2>&1 && command -v base64 >/dev/null 2>&1 \
+  && openssl genpkey -algorithm ed25519 -out "$TUC_WORK/sig-probe.pem" >/dev/null 2>&1; then
+  SW="$TUC_WORK"/release-sign; mkdir -p "$SW/bin" "$SW/repo" "$SW/auth"
+  {
+    echo 'set -euo pipefail'
+    echo 'REL=$1 ZIP=$1/Mod-v1-ci9.zip ZIP_NAME=Mod-v1-ci9.zip AUTH_DIR=$2 SRC_SHA=$3 SIGN_PUB=release-signing.pub'
+    echo 'RELEASE_SIGN_KEY=$(cat "$4"); export -n RELEASE_SIGN_KEY'
+    sed -n '/^log() {/p; /^die() {/p' "$TUC_REPO/.forgejo/module-ci.sh"
+    sed -n '/^SIG_NAME="\$ZIP_NAME.sig"$/,/^log "signed \$SIG_NAME"$/p' "$TUC_REPO/.forgejo/module-ci.sh"
+  } > "$SW/sign.sh"
+  _real_openssl=$(command -v openssl)
+  printf '#!/bin/sh\nif [ -n "${RELEASE_SIGN_KEY+x}" ]; then echo "openssl key-in-env" >> "%s"; else echo "openssl clean" >> "%s"; fi\nexec "%s" "$@"\n' \
+    "$SW/calls" "$SW/calls" "$_real_openssl" > "$SW/bin/openssl"
+  chmod 755 "$SW/bin/openssl"
+  openssl genpkey -algorithm ed25519 -out "$SW/key.pem" 2>/dev/null && openssl pkey -in "$SW/key.pem" -pubout -out "$SW/repo/release-signing.pub" \
+    && openssl genpkey -algorithm ed25519 -out "$SW/other.pem" 2>/dev/null
+  base64 < "$SW/key.pem" | tr -d '\n' > "$SW/key.b64"; base64 < "$SW/other.pem" | tr -d '\n' > "$SW/other.b64"
+  printf 'not base64 !!\n' > "$SW/bad.b64"
+  (cd "$SW/repo" && git init -q && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm pub) > /dev/null 2>&1
+  _sw_sha=$(git -C "$SW/repo" rev-parse HEAD 2>/dev/null)
+  # sw_run <key file>: a fresh zip and output dir; the cut statements run in the fixture repo
+  sw_run() {
+    rm -rf "$SW/out" "$SW/auth"; mkdir -p "$SW/out" "$SW/auth"; : > "$SW/calls"
+    head -c 4096 /dev/urandom > "$SW/out/Mod-v1-ci9.zip"
+    (cd "$SW/repo" && env PATH="$SW/bin:$PATH" bash "$SW/sign.sh" "$SW/out" "$SW/auth" "$_sw_sha" "$1") > "$SW/err" 2>&1
+  }
+  if ! grep -q '^SIG_NAME=' "$SW/sign.sh" || ! grep -q '^log "signed' "$SW/sign.sh" || [ -z "$_sw_sha" ]; then
+    ko "release signing: SIG_NAME=/signed statements not found in module-ci.sh, or no fixture repo"
+  else
+    if sw_run "$SW/key.b64" \
+      && "$_real_openssl" pkeyutl -verify -rawin -pubin -inkey "$SW/repo/release-signing.pub" -in "$SW/out/Mod-v1-ci9.zip" \
+        -sigfile "$SW/out/Mod-v1-ci9.zip.sig" > /dev/null 2>&1 \
+      && [ -z "$(ls -A "$SW/auth")" ] && ! grep -q 'key-in-env' "$SW/calls" && grep -q 'openssl clean' "$SW/calls"; then
+      ok "release signing: the zip's signature verifies with the committed public key, key file removed, key not in openssl's environment"
+    else ko "release signing: good key: $(tr '\n' ' ' < "$SW/calls") $(tail -n 2 "$SW/err" | tr '\n' ' ') auth: $(ls -A "$SW/auth" | tr '\n' ' ')"; fi
+    if ! sw_run "$SW/other.b64" && grep -q 'does not verify with release-signing.pub' "$SW/err" && [ -z "$(ls -A "$SW/auth")" ]; then
+      ok "release signing: a key that does not match the committed public key stops the release"
+    else ko "release signing: other key not refused: $(tail -n 2 "$SW/err" | tr '\n' ' ')"; fi
+    if ! sw_run "$SW/bad.b64" && grep -q 'not base64\|signing failed' "$SW/err" && [ -z "$(ls -A "$SW/auth")" ]; then
+      ok "release signing: a key that is not base64 stops the release"
+    else ko "release signing: bad key not refused: $(tail -n 2 "$SW/err" | tr '\n' ' ')"; fi
+  fi
+else
+  skip "release signing (host-only: needs bash, git, base64 and an openssl with Ed25519)"
 fi
 
 # build step (module-ci.sh build): whatever the build user started is killed after the build,

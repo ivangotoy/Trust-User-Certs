@@ -42,6 +42,7 @@ jobs:
       - name: Release (script and config from the dispatched commit)
         env:
           RELEASE_TOKEN: ${{ secrets.MODULE_RELEASE_TOKEN }}
+          RELEASE_SIGN_KEY: ${{ secrets.MODULE_RELEASE_SIGN_KEY }}
           SERVER_URL: ${{ github.server_url }}
           REPOSITORY: ${{ github.repository }}
           BASE_SHA: ${{ github.sha }}

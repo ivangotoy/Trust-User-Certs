@@ -5,8 +5,9 @@
 #                                   (the build runs as an unprivileged user)
 #   module-ci.sh release <workdir>  forge token: version + updateJson into the zip, release text
 #                                   (changelog link, commits since the previous release),
-#                                   draft -> upload -> download back and verify ->
-#                                   publish -> commit update.json
+#                                   Ed25519 signature <zip>.sig (key RELEASE_SIGN_KEY, checked with
+#                                   the public key committed at SIGN_PUB), draft -> upload zip and
+#                                   signature -> download back and verify -> publish -> commit update.json
 # The release step runs this script and the config as fetched from the dispatched
 # commit, never the copies in the build workspace. A failure before publish
 # deletes the draft once the forge confirms it is still one (a lost reply to the
@@ -153,6 +154,11 @@ fi
 # the token stays a shell variable: no child process (curl, git, python3, unzip) gets it in its
 # environment
 export -n RELEASE_TOKEN
+# the release signing key (one-line base64 of an Ed25519 private key PEM): none, no release. It stays a
+# shell variable like the token and reaches a file only for the openssl call
+: "${RELEASE_SIGN_KEY:?the release signing key is missing: no release without a signature}"
+export -n RELEASE_SIGN_KEY
+SIGN_PUB=release-signing.pub
 API="$SERVER_URL/api/v1/repos/$REPOSITORY"
 # The token never goes into argv: curl reads the header from a 0600 file that is removed
 # on exit, git gets it through GIT_CONFIG_* environment variables
@@ -275,6 +281,16 @@ unzip -tq "$ZIP" >/dev/null || die "zip test failed"
 ZIP_SHA="$(sha "$ZIP")"
 log "zip $ZIP_NAME sha256 $ZIP_SHA"
 
+# detached signature, checked with the public key of the released commit before anything is published
+SIG_NAME="$ZIP_NAME.sig"
+git show "$SRC_SHA:$SIGN_PUB" > "$REL/sign.pub" || die "no public key $SIGN_PUB in $SRC_SHA"
+(umask 077; printf '%s' "$RELEASE_SIGN_KEY" | base64 -d > "$AUTH_DIR/sign.pem") || { rm -f "$AUTH_DIR/sign.pem"; die "the release signing key is not base64"; }
+openssl pkeyutl -sign -rawin -inkey "$AUTH_DIR/sign.pem" -in "$ZIP" -out "$REL/$SIG_NAME" || { rm -f "$AUTH_DIR/sign.pem"; die "signing failed"; }
+rm -f "$AUTH_DIR/sign.pem"
+openssl pkeyutl -verify -rawin -pubin -inkey "$REL/sign.pub" -in "$ZIP" -sigfile "$REL/$SIG_NAME" >/dev/null \
+    || die "the signature does not verify with $SIGN_PUB: key and public key do not match"
+log "signed $SIG_NAME"
+
 RELEASE_ID="" PUBLISHED=0 DRAFT_REQUESTED=0
 cleanup() {
     rc=$?
@@ -320,6 +336,10 @@ log "downloading back $ASSET_URL"
 curl -sSL --connect-timeout 30 --max-time 600 --fail-with-body -H "@$AUTH_H" -o "$REL/back.zip" "$ASSET_URL"
 [ "$(sha "$REL/back.zip")" = "$ZIP_SHA" ] || die "downloaded asset sha256 differs"
 unzip -tq "$REL/back.zip" >/dev/null || die "downloaded asset fails zip test"
+SIG_ID="$(api POST "/releases/$RELEASE_ID/assets?name=$SIG_NAME" -F "attachment=@$REL/$SIG_NAME" | jget id)"
+SIG_URL="$(api GET "/releases/$RELEASE_ID/assets/$SIG_ID" | jget browser_download_url)"
+curl -sSL --connect-timeout 30 --max-time 600 --fail-with-body -H "@$AUTH_H" -o "$REL/back.sig" "$SIG_URL"
+cmp -s "$REL/back.sig" "$REL/$SIG_NAME" || die "downloaded signature differs"
 
 # publish at the built commit
 REQ="$(python3 -I -c 'import json,sys;print(json.dumps({"draft":False,"target_commitish":sys.argv[1]}))' "$SRC_SHA")"
@@ -329,6 +349,9 @@ TAG_SHA="$(api GET "/tags/$TAG" | jget commit.sha)"
 [ "$TAG_SHA" = "$SRC_SHA" ] || die "published tag $TAG points at $TAG_SHA, expected $SRC_SHA"
 for i in 1 2 3 4 5; do curl -fsSL --connect-timeout 30 --max-time 600 -o "$REL/anon.zip" "$ZIP_URL" && break; sleep 5; done
 [ "$(sha "$REL/anon.zip")" = "$ZIP_SHA" ] || die "anonymous download of $ZIP_URL differs"
+for i in 1 2 3 4 5; do curl -fsSL --connect-timeout 30 --max-time 600 -o "$REL/anon.sig" "$ZIP_URL.sig" && break; sleep 5; done
+openssl pkeyutl -verify -rawin -pubin -inkey "$REL/sign.pub" -in "$REL/anon.zip" -sigfile "$REL/anon.sig" >/dev/null \
+    || die "anonymous download of $ZIP_URL.sig does not verify"
 log "published $TAG"
 
 # update.json (and the fork-owned module.prop) in main
