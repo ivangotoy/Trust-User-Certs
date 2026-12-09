@@ -361,6 +361,28 @@ else
   skip "release body (host-only: needs bash, python3 and git)"
 fi
 
+
+# release step: the Release step's own curl of module-ci.sh runs without any secret of the step in
+# its environment; module-ci.sh (bash) still gets them. Real: the step's run block, cut from the
+# workflow; stubbed: curl and bash, which record the secret names in their environment.
+SW="$TUC_WORK/release-step"; rm -rf "$SW"; mkdir -p "$SW/bin"
+awk '/- name: Release/ { r = 1; next }
+     r && !on && /^ *run: \|/ { match($0, /^ */); ind = RLENGTH + 2; on = 1; next }
+     on && /^ *$/ { print ""; next }
+     on { if (match($0, /^ */) && RLENGTH >= ind) { print substr($0, ind + 1); next } exit }' "$TUC_REPO/.forgejo/workflows/module-release.yml" > "$SW/step.sh"
+for t in curl bash; do
+    printf '#!/bin/sh\necho "%s=$(env | grep -oE "^(RELEASE_TOKEN|RELEASE_SIGN_KEY|FORGEJO_TOKEN|GITHUB_TOKEN)=" | tr -d = | sort | tr "\\n" ,)" >> "%s"\n' "$t" "$SW/calls" > "$SW/bin/$t"
+    chmod 755 "$SW/bin/$t"
+done
+: > "$SW/calls"
+(cd "$SW" && env PATH="$SW/bin:$PATH" RELEASE_TOKEN="$(printf 'fixture-%s' release_token)" RELEASE_SIGN_KEY="$(printf 'fixture-%s' release_sign_key)" FORGEJO_TOKEN="$(printf 'fixture-%s' forgejo_token)" GITHUB_TOKEN="$(printf 'fixture-%s' github_token)" SERVER_URL=https://forge.invalid REPOSITORY=example/mod BASE_SHA=0 RUN_NUMBER=7 sh step.sh) > "$SW/err" 2>&1
+SW_GOT="$(tr '\n' ' ' < "$SW/calls")"
+if [ "$SW_GOT" = "curl= bash=FORGEJO_TOKEN,GITHUB_TOKEN,RELEASE_SIGN_KEY,RELEASE_TOKEN, " ]; then
+    ok "release step: its curl of module-ci.sh runs without RELEASE_TOKEN, RELEASE_SIGN_KEY, FORGEJO_TOKEN, GITHUB_TOKEN in its environment, module-ci.sh gets them"
+else
+    ko "release step: its curl of module-ci.sh runs without RELEASE_TOKEN, RELEASE_SIGN_KEY, FORGEJO_TOKEN, GITHUB_TOKEN in its environment, module-ci.sh gets them: got $SW_GOT $(tail -n 1 "$SW/err")"
+fi
+
 # -- release token (module-ci.sh release): the token is a shell variable of the script only; no
 # child (curl, git, python3, unzip) carries it in its environment. Real: the statements from the
 # RELEASE_TOKEN check through git_auth(), cut from .forgejo/module-ci.sh; stubbed: curl and git,
