@@ -383,6 +383,19 @@ else
     ko "release step: its curl of module-ci.sh runs without RELEASE_TOKEN, RELEASE_SIGN_KEY, FORGEJO_TOKEN, GITHUB_TOKEN in its environment, module-ci.sh gets them: got $SW_GOT $(tail -n 1 "$SW/err")"
 fi
 
+if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1; then
+  # release env: an environment entry whose name is no shell identifier stays exported in bash and
+  # reaches every child; release mode must drop it. Real: the start block cut from module-ci.sh, then a
+  # child (env) that records its environment.
+  XW="$TUC_WORK/release-xenv"; rm -rf "$XW"; mkdir -p "$XW"
+  { echo 'set -euo pipefail'; sed -n '/^# bash hands environment entries whose names are no shell identifier/,/^fi$/p' "$TUC_REPO/.forgejo/module-ci.sh"; echo 'env > "$XENV_OUT"'; } > "$XW/x.sh"
+  if (cd "$XW" && env 'X-TOKEN=fixture' 'A.B-TOKEN=fixture' XENV_OUT="$XW/env" bash "$XW/x.sh" release) > "$XW/err" 2>&1 && grep -q '^XENV_OUT=' "$XW/env" && ! grep -q -e '^X-TOKEN=' -e '^A\.B-TOKEN=' "$XW/env"; then
+      ok "release env: an environment entry whose name is no shell identifier (X-TOKEN=..., A.B-TOKEN=...) reaches no child of release mode, the other variables do"
+  else
+      ko "release env: an environment entry whose name is no shell identifier (X-TOKEN=..., A.B-TOKEN=...) reaches no child of release mode, the other variables do: $(grep -c -e '^X-TOKEN=' -e '^A\.B-TOKEN=' "$XW/env" 2>/dev/null) in the child, $(tail -n 1 "$XW/err")"
+  fi
+fi
+
 # -- release token (module-ci.sh release): the token is a shell variable of the script only; no
 # child (curl, git, python3, unzip) carries it in its environment. Real: the statements from the
 # RELEASE_TOKEN check through git_auth(), cut from .forgejo/module-ci.sh; stubbed: curl and git,
