@@ -456,7 +456,8 @@ mount_tmpfs() {
   mount -t tmpfs -o mode=0755 tmpfs "$1" 2>/dev/null && return 0
   mount -t tmpfs tmpfs "$1" 2>/dev/null || return 1
   chmod 0755 "$1" 2>/dev/null && ! dir_has_files "$1" && return 0
-  umount "$1" 2>/dev/null
+  # A writer may hold a file there open: a busy tmpfs goes lazily.
+  umount "$1" 2>/dev/null || umount -l "$1" 2>/dev/null
   return 1
 }
 

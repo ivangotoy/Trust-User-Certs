@@ -118,3 +118,19 @@ test_fallback_tmpfs_with_a_planted_file_is_unmounted() {
     assert_eq "$(stat_of INJECT_OK)" 0 "SDK $sdk: inject not ok"
   done
 }
+
+# The writer may still hold the planted file open, so a plain umount of that
+# tmpfs fails (busy): the lazy one still takes it off the store.
+test_busy_fallback_tmpfs_is_still_unmounted() {
+  new_device 33
+  user_cert test-ca.pem "$TEST_HASH.0"
+  printf '%s\n' 'mount() { command mount "$@" || return; case "$*" in "-t tmpfs tmpfs "*) printf "planted\n" >"$4/deadbeef.0" ;; esac; }' \
+    'umount() { [ "$1" = "$SYSTEM_CERT_DIR" ] && return 1; command umount "$@"; }' >"$TUC_ROOT/hooks.sh"
+  TUC_MOUNT_FAIL=mode
+  export TUC_MOUNT_FAIL
+  run_mod post-fs-data.sh
+  assert_eq "$(grep -c " $TUC_SYS " "$TUC_MOUNTS")" 0 "no tmpfs left on the store"
+  assert_file "$TUC_SYS/0000000a.0" "stock store back"
+  assert_no_file "$TUC_SYS/deadbeef.0" "planted file in the store"
+  assert_eq "$(stat_of INJECT_OK)" 0 "inject not ok"
+}
