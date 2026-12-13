@@ -31,6 +31,7 @@
 - Behaviour tests for the Action button, the command line, Live Sync events and watcher stop, rule files, the user certificate folder, uninstall and the staging fixes.
 
 ### Fork build (Forgejo)
+- The boot log at log level 2 also names awk, md5sum and od, which the certificate name checks and the fast store fill need.
 - The Action button prints the first errors a failed sync logged, so the cause shows without the WebUI; the log path follows.
 - A custom certificate whose file name holds a space no longer makes every sync fail. The faster store fill of v5.5 split such a name in two, so the sync stopped before its deletion pass and a user certificate removed in Android settings stayed in the trust store.
 - Releases no longer merge upstream changes on their own: a release stops when upstream has commits that are not in the fork yet, so only upstream code merged (and reviewed) in the fork is released.

@@ -105,3 +105,24 @@ test_guard_blocks_at_limit() {
   assert_eq "$out" "rc=0" "reset rc"
   assert_eq "$(cat "$TUC_DATA/boot_fail_count")" 0 "reset"
 }
+
+# The boot log (LOG_LEVEL 2) names awk, md5sum and od: certificate name
+# checks and the store fill's hash path need them.
+test_boot_log_names_awk_md5sum_and_od() {
+  new_device 33
+  run_mod post-fs-data.sh
+  line=$(grep 'tools: nsenter=' "$TUC_LOG" | tail -n 1)
+  for t in awk md5sum od; do
+    case " $line " in
+      *" $t="[!\ ]*) ;;
+      *) fail "$t missing from the tools line: $line" ;;
+    esac
+  done
+  printf 'CMD_AWK=\nCMD_MD5SUM=\nCMD_OD=\n' >"$TUC_ROOT/hooks.sh"
+  run_mod post-fs-data.sh
+  line=$(grep 'tools: nsenter=' "$TUC_LOG" | tail -n 1)
+  case "$line" in
+    *" awk=none md5sum=none od=none"*) ;;
+    *) fail "missing tools not named none: $line" ;;
+  esac
+}

@@ -245,7 +245,7 @@ _cert_subject_esc() {
 
 log_tools() {
   log_debug "busybox: ${BUSYBOX:-none}"
-  log_debug "tools: nsenter=${CMD_NSENTER:-MISSING} setsid=${CMD_SETSID:-none} nohup=${CMD_NOHUP:-none} pgrep=${CMD_PGREP:-none} stat=${CMD_STAT:-none} base64=${CMD_BASE64:-none} mkfifo=${CMD_MKFIFO:-none}"
+  log_debug "tools: nsenter=${CMD_NSENTER:-MISSING} setsid=${CMD_SETSID:-none} nohup=${CMD_NOHUP:-none} pgrep=${CMD_PGREP:-none} stat=${CMD_STAT:-none} base64=${CMD_BASE64:-none} mkfifo=${CMD_MKFIFO:-none} awk=${CMD_AWK:-none} md5sum=${CMD_MD5SUM:-none} od=${CMD_OD:-none}"
   if has_applet inotifyd; then log_debug "busybox inotifyd: yes"; else log_debug "busybox inotifyd: no"; fi
   [ -n "$CMD_NSENTER" ] || log_warn "nsenter is unavailable - certificates cannot be pushed into the zygote mount namespace, so apps started before the inject may not see them until a reboot"
   return 0
