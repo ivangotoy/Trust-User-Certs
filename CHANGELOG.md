@@ -30,6 +30,11 @@
 **Tests**
 - Behaviour tests for the Action button, the command line, Live Sync events and watcher stop, rule files, the user certificate folder, uninstall and the staging fixes.
 
+### Fork build (Forgejo)
+- Releases no longer merge upstream changes on their own: a release stops when upstream has commits that are not in the fork yet, so only upstream code merged (and reviewed) in the fork is released.
+- Each release page links the changelog and lists the commits since the previous release.
+- Releases add a detached Ed25519 signature (`<zip>.sig`) next to the zip; `release-signing.pub` in the repository verifies it (README, Installation). A release without its signing key stops before anything is published.
+
 ## v5.4
 
 **Module**
@@ -48,31 +53,6 @@
 - Android 14+: verification also checks that zygote sees the overlay, so a miss shows as a failure and Force Inject repairs it. Apps already running get the certificates as well.
 - The temporary `/mnt/tuc_stage` mount no longer stays behind after an inject.
 - Force Sync while the bootloop guard is active says "Sync skipped - the bootloop guard is active" instead of "Sync failed".
-
-### Fork build (Forgejo)
-- Android 14+: the boot finds zygote by its command line, like the inject, so the deferred inject no longer waits out the 60 s zygote timeout where zygote64's process name is `main`.
-- Installing an update or removing the module unmounts a `/mnt/tuc_stage` an inject could not release before removing it, instead of deleting the files inside it, which can be the ones the trust store shows.
-- A removed user certificate that had the file name and the size of a stock certificate no longer stays in the trust store: the next sync puts the stock certificate back.
-- A starting Live Sync watcher that clears a dead sync's lock no longer also deletes the lock of a sync that took it right after.
-- An `exclude_subjects` rule that drops a user certificate saved under a stock certificate's file name keeps that stock certificate in the trust store; `--status`, `--certs` and the WebUI show the user certificate as excluded.
-- A custom certificate with the file name of a user certificate stays in the trust store when an `exclude_subjects` rule matches only the user certificate.
-- Two Live Sync starts at the same moment no longer both run a watcher. Before, the one not named in `watcher.pid` kept syncing after Live Sync was turned off, until the next reboot.
-- Turning Live Sync off while a watcher is starting no longer leaves that watcher running unseen: the stop waits for the start, or reports a failure and changes nothing.
-- With no stock snapshot (the trust store was already overlaid, for example by another module, when the snapshot was due), an `exclude_subjects` rule on a user certificate saved under a stock certificate's file name keeps that stock certificate from the live store.
-- The last rule in `exclude_hashes` or `exclude_subjects` also applies when the file has no newline at its end: before, it was ignored, so that certificate stayed in the trust store and showed as trusted.
-- A line of only spaces or tabs in `exclude_subjects` is ignored like an empty line. Before, such a line matched every certificate, so the user certificates were kept out of the trust store and showed as excluded.
-- Turning Live Sync off when the watcher does not stop within about 4 s also ends the processes it started. Before, they were looked for only after the watcher was killed, when they no longer counted as its children, so they kept running.
-- The WebUI labels log level 0 "errors only" instead of "off": errors are still logged at that level, as the help page says.
-- An Action button in the root manager (Magisk v28+, KernelSU, APatch), from the new `action.sh`: it shows the status and runs one sync, so plain Magisk without a WebUI gets both. It never lifts the bootloop guard.
-- `service.sh --help` (or `-h`) lists every command; an unknown command prints the same list before `rc=1`.
-- Only regular files in Android's user certificate folder are staged. Before, a link there was followed, so the file it pointed at (any file root can read) was copied into the trust store every app can read; a link under a stock certificate's name replaced that certificate.
-- Releases (fork build) no longer merge upstream changes on their own: a release stops when upstream has commits that are not in the fork yet, so only upstream code merged (and reviewed) in the fork is released.
-- Each fork release page links the changelog and lists the commits since the previous release.
-- The Action button names each certificate with a wrong file name and the name Android needs (rename a custom one to it).
-- The README, the help page and the blocked-boot log line give `service.sh --reset-fail` as the command that lifts the bootloop guard. They gave `echo 0 > boot_fail_count`, which lifts it only at the next boot: until then Live Sync and Force Sync kept skipping.
-- Removing the module no longer deletes `/data/local/tmp/cert`: the module never imports from it, and the certificates the README asks to copy out of it stay there.
-- Where `mount` refuses the tmpfs mode option, the plain tmpfs (mode 1777, writable by any app) is set to 0755 before any certificate is copied into it; one that cannot be set, or that already holds a file, is unmounted again and nothing is injected. Before, it stayed 1777 until the copy was done.
-- Fork releases add a detached Ed25519 signature (`<zip>.sig`) next to the zip; `release-signing.pub` in the repository verifies it (README, Installation). A release without its signing key stops before anything is published.
 
 ## v5.3
 
