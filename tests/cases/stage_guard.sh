@@ -73,3 +73,38 @@ test_hash_rule_on_a_stock_cert_still_verifies() {
   out=$(run_mod service.sh --sync)
   assert_eq "$out" "rc=0" "sync rc"
 }
+
+# A user certificate that neither cp nor wc can read (a read error) is not in
+# the stage: the size check names it and the sync stops, so the certificate
+# stays in the store instead of being removed as deleted.
+test_unreadable_user_cert_fails_the_sync() {
+  for sdk in 33 34; do
+    new_device "$sdk"
+    store=$TUC_SYS
+    [ "$sdk" = 34 ] && store=$TUC_APEX
+    user_cert test-ca.pem "$TEST_HASH.0"
+    user_cert other-ca.pem "$OTHER_HASH.0"
+    out=$(run_mod service.sh --force-inject | tail -n 1)
+    assert_eq "$out" "rc=0" "SDK $sdk: first inject"
+    # wc of that file fails, the other files are counted.
+    cat >"$TUC_ROOT/hooks.sh" <<EOF
+wc() {
+  _w_rc=0
+  for _w_a in "\$@"; do
+    case "\$_w_a" in
+      */cacerts-added/$OTHER_HASH.0) echo "wc: \$_w_a: I/O error" >&2; _w_rc=1 ;;
+      *) set -- "\$@" "\$_w_a" ;;
+    esac
+    shift
+  done
+  [ "\$_w_rc" = 1 ] && [ \$# -le 1 ] && return 1
+  command wc "\$@" || return
+  return "\$_w_rc"
+}
+EOF
+    out=$(TUC_CP_FAIL_SRC="cacerts-added/$OTHER_HASH" run_mod service.sh --sync)
+    assert_eq "$out" "rc=1" "SDK $sdk: sync rc"
+    assert_file "$store/$OTHER_HASH.0" "SDK $sdk: unreadable user cert kept in the store"
+    assert_grep "Staging failed: $OTHER_HASH.0 was not copied whole" "$TUC_LOG" "SDK $sdk: named in the log"
+  done
+}

@@ -10,35 +10,46 @@
 # is missing or has another size. A full /data or tmpfs can leave a file out,
 # empty or cut part way. A link in the user dir is no file of that source (the
 # stage skips it); a link anywhere else counts by its target, as cp copies it.
-# One wc per directory and one awk in all; without any awk, a slower loop with
-# one wc per file.
+# One wc per directory and one awk in all. Without any awk, and when that pass
+# cannot be trusted (awk failed, or wc could not read a source file, which
+# then has no line to compare), a slower loop with one wc per file, which
+# reports such a file.
 _sm_src() { [ -f "$1" ] && { [ "${1%/*}" != "$USER_CERT_DIR" ] || [ ! -L "$1" ]; }; }
-sizes_match() {
+# _sm_loop <dst> <src>... - the per-file check.
+_sm_loop() {
   _sm_dst="$1"
   shift
-  if [ -z "$CMD_AWK" ]; then
-    _sm_rc=0
-    while [ $# -gt 0 ]; do
-      _sm_s="$1"
-      shift
-      for _sm_f in "$_sm_s"/*; do
-        _sm_src "$_sm_f" || continue
-        _sm_n="${_sm_f##*/}"
-        _sm_later=0
-        for _sm_l in "$@"; do
-          _sm_src "$_sm_l/$_sm_n" && { _sm_later=1; break; }
-        done
-        [ "$_sm_later" = 1 ] && continue
-        if [ ! -f "$_sm_dst/$_sm_n" ] ||
-          [ "$(wc -c <"$_sm_f")" != "$(wc -c <"$_sm_dst/$_sm_n")" ]; then
-          printf '%s\n' "$_sm_n"
-          _sm_rc=1
-        fi
+  _sm_rc=0
+  while [ $# -gt 0 ]; do
+    _sm_s="$1"
+    shift
+    for _sm_f in "$_sm_s"/*; do
+      _sm_src "$_sm_f" || continue
+      _sm_n="${_sm_f##*/}"
+      _sm_later=0
+      for _sm_l in "$@"; do
+        _sm_src "$_sm_l/$_sm_n" && { _sm_later=1; break; }
       done
+      [ "$_sm_later" = 1 ] && continue
+      if [ ! -f "$_sm_dst/$_sm_n" ] ||
+        [ "$(wc -c <"$_sm_f")" != "$(wc -c <"$_sm_dst/$_sm_n")" ]; then
+        printf '%s\n' "$_sm_n"
+        _sm_rc=1
+      fi
     done
-    unset _sm_dst _sm_s _sm_f _sm_n _sm_later _sm_l
-    return "$_sm_rc"
+  done
+  unset _sm_dst _sm_s _sm_f _sm_n _sm_later _sm_l
+  return "$_sm_rc"
+}
+sizes_match() {
+  if [ -z "$CMD_AWK" ]; then
+    _sm_loop "$@"
+    return
   fi
+  _sm_dst="$1"
+  shift
+  # awk exits 0 (all match) or 3 (names printed); anything else, such as 4
+  # for a source wc could not read ("!"), is no verdict.
   _sm_out=$({
     for _sm_d in "$@"; do
       (
@@ -46,12 +57,13 @@ sizes_match() {
         for _sm_f in "$_sm_d"/*; do
           _sm_src "$_sm_f" && set -- "$@" "$_sm_f"
         done
-        [ $# -eq 0 ] || wc -c "$@" 2>/dev/null
+        [ $# -eq 0 ] || wc -c "$@" 2>/dev/null || echo '!'
       )
     done
     echo '--'
     wc -c "$_sm_dst"/* 2>/dev/null
   } | $CMD_AWK '
+    $0 == "!" { unread = 1; exit }
     $0 == "--" { dst = 1; next }
     {
       s = $1; p = $0
@@ -61,22 +73,30 @@ sizes_match() {
       if (dst) D[n] = s; else W[n] = s
     }
     END {
+      if (unread) exit 4
       bad = 0
       for (n in W) if (!(n in D) || D[n] != W[n]) { print n; bad = 1 }
-      exit bad
+      exit bad ? 3 : 0
     }')
   _sm_rc=$?
-  # wc also lists directories; the copies skip them, so only names that are
-  # a regular file in some source are a shortfall (checked on this path only).
-  if [ "$_sm_rc" -ne 0 ]; then
-    _sm_out=$(printf '%s\n' "$_sm_out" | while IFS= read -r _sm_n; do
-      for _sm_d in "$@"; do
-        _sm_src "$_sm_d/$_sm_n" && { printf '%s\n' "$_sm_n"; break; }
-      done
-    done)
-    _sm_rc=0
-    [ -z "$_sm_out" ] || { printf '%s\n' "$_sm_out"; _sm_rc=1; }
-  fi
+  case "$_sm_rc" in
+    0) ;;
+    3)
+      # A source file removed since wc listed it is no shortfall.
+      _sm_out=$(printf '%s\n' "$_sm_out" | while IFS= read -r _sm_n; do
+        for _sm_d in "$@"; do
+          _sm_src "$_sm_d/$_sm_n" && { printf '%s\n' "$_sm_n"; break; }
+        done
+      done)
+      _sm_rc=0
+      [ -z "$_sm_out" ] || { printf '%s\n' "$_sm_out"; _sm_rc=1; }
+      ;;
+    *)
+      unset _sm_out
+      _sm_loop "$_sm_dst" "$@"
+      _sm_rc=$?
+      ;;
+  esac
   unset _sm_dst _sm_d _sm_out _sm_n
   return "$_sm_rc"
 }
