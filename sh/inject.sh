@@ -344,6 +344,24 @@ stage_certs() {
 # did not arrive whole (rc 1). Only what is missing from <store> or differs in
 # size or content is copied: a copy that fails on a full tmpfs then never
 # touches a stock certificate apps already trust.
+# _sf_one <name> - copies one stage file into $_sf_store if it is needed.
+_sf_one() {
+  _sf_f="$CERT_STAGE/$1"
+  [ -f "$_sf_f" ] || return 0
+  case "$_sf_nl$_sf_need$_sf_nl" in
+    *"$_sf_nl$1$_sf_nl"*) ;;
+    *)
+      cmp -s "$_sf_f" "$_sf_store/$1" 2>/dev/null
+      _sf_cmp=$?
+      [ "$_sf_cmp" = 0 ] && return 0
+      # Not only user/custom names: a removed one can have left its own
+      # content, of the same size, under a stock certificate's name. Such
+      # a name is copied only when cmp found other content (rc 1).
+      [ "$_sf_cmp" = 1 ] || [ -f "$USER_CERT_DIR/$1" ] || [ -f "$CUSTOM_CERT_DIR/$1" ] || return 0
+      ;;
+  esac
+  cp -f "$_sf_f" "$_sf_store"/ 2>/dev/null
+}
 store_fill() {
   _sf_store="$1"
   if ! dir_has_files "$_sf_store"; then
@@ -352,23 +370,40 @@ store_fill() {
     _sf_need=$(sizes_match "$_sf_store" "$CERT_STAGE")
     _sf_nl='
 '
-    for _sf_f in "$CERT_STAGE"/*; do
-      [ -f "$_sf_f" ] || continue
-      _sf_n="${_sf_f##*/}"
-      case "$_sf_nl$_sf_need$_sf_nl" in
-        *"$_sf_nl$_sf_n$_sf_nl"*) ;;
-        *)
-          cmp -s "$_sf_f" "$_sf_store/$_sf_n" 2>/dev/null
-          _sf_cmp=$?
-          [ "$_sf_cmp" = 0 ] && continue
-          # Not only user/custom names: a removed one can have left its own
-          # content, of the same size, under a stock certificate's name. Such
-          # a name is copied only when cmp found other content (rc 1).
-          [ "$_sf_cmp" = 1 ] || [ -f "$USER_CERT_DIR/$_sf_n" ] || [ -f "$CUSTOM_CERT_DIR/$_sf_n" ] || continue
-          ;;
-      esac
-      cp -f "$_sf_f" "$_sf_store"/ 2>/dev/null
-    done
+    # Only names whose content may differ get the cmp above: one md5sum per
+    # dir and one awk, instead of a cmp for each of ~150 certificates (150
+    # program starts cost ~3 s on the phone). The first line is the number
+    # of stage files hashed; none hashed (or no md5sum/awk) means every name.
+    _sf_cand=""
+    if [ -n "$CMD_MD5SUM" ] && [ -n "$CMD_AWK" ]; then
+      _sf_cand=$({
+        $CMD_MD5SUM "$CERT_STAGE"/* 2>/dev/null
+        echo '--'
+        $CMD_MD5SUM "$_sf_store"/* 2>/dev/null
+      } | $CMD_AWK '
+        $0 == "--" { st = 1; next }
+        { n = $NF; sub(/.*\//, "", n) }
+        !st { h[n] = $1; c++; next }
+        { s[n] = $1 }
+        END {
+          print c + 0
+          for (n in h) if (!(n in s) || s[n] != h[n]) print n
+        }')
+    fi
+    _sf_cnt="${_sf_cand%%"$_sf_nl"*}"
+    case "$_sf_cand" in
+      *"$_sf_nl"*) _sf_cand="${_sf_cand#*"$_sf_nl"}" ;;
+      *) _sf_cand="" ;;
+    esac
+    if [ -z "$_sf_cnt" ] || [ "$_sf_cnt" = 0 ]; then
+      for _sf_f in "$CERT_STAGE"/*; do
+        _sf_one "${_sf_f##*/}"
+      done
+    else
+      for _sf_n in $_sf_cand; do
+        _sf_one "$_sf_n"
+      done
+    fi
   fi
   _sf_bad=$(sizes_match "$_sf_store" "$CERT_STAGE")
   _sf_rc=$?
@@ -380,7 +415,7 @@ store_fill() {
     done
     printf '%s\n' "$_sf_bad" | head -n 1
   fi
-  unset _sf_store _sf_f _sf_n _sf_need _sf_nl _sf_bad _sf_cmp
+  unset _sf_store _sf_f _sf_n _sf_need _sf_nl _sf_bad _sf_cmp _sf_cand _sf_cnt
   return "$_sf_rc"
 }
 

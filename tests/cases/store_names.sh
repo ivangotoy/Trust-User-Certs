@@ -49,3 +49,34 @@ test_size_check_without_awk() {
     "$TUC_REAL_CP" "$TUC_ROOT/a/y.0" "$TUC_ROOT/d/"
   done
 }
+
+# store_fill compares contents with one md5sum per dir: only names whose hash
+# differs get a cmp (a cmp per certificate cost ~3 s per sync on the phone).
+# Without md5sum, or with one that hashes nothing, every name gets a cmp.
+test_store_fill_compares_by_hash() {
+  new_device 33
+  for md5_mode in with without broken; do
+    rm -rf "$TUC_ROOT/st" "$TUC_ROOT/sv"
+    mkdir -p "$TUC_ROOT/st" "$TUC_ROOT/sv"
+    for n in 1 2 3 4 5 6; do printf 'same %s\n' "$n" >"$TUC_ROOT/st/0000000$n.0"; done
+    "$TUC_REAL_CP" "$TUC_ROOT/st/"* "$TUC_ROOT/sv/"
+    printf 'BBBB\n' >"$TUC_ROOT/st/0000000b.0"
+    printf 'XXXX\n' >"$TUC_ROOT/sv/0000000b.0"
+    printf 'new\n' >"$TUC_ROOT/st/0000000c.0"
+    pre=""
+    [ "$md5_mode" = without ] && pre='CMD_MD5SUM=""; '
+    [ "$md5_mode" = broken ] && pre='CMD_MD5SUM=true; '
+    in_mod "${pre}cmp() { echo x >>'$TUC_ROOT/cmps'; command cmp \"\$@\"; }; CERT_STAGE='$TUC_ROOT/st'; store_fill '$TUC_ROOT/sv'" >/dev/null ||
+      fail "$md5_mode md5sum: store_fill rc"
+    assert_eq "$(cat "$TUC_ROOT/sv/0000000b.0")" "BBBB" "$md5_mode md5sum: same size, other content replaced"
+    assert_eq "$(cat "$TUC_ROOT/sv/0000000c.0" 2>/dev/null)" "new" "$md5_mode md5sum: missing name copied"
+    assert_eq "$(cat "$TUC_ROOT/sv/00000001.0")" "same 1" "$md5_mode md5sum: identical name kept"
+    c=$(wc -l <"$TUC_ROOT/cmps" 2>/dev/null | tr -d ' ')
+    rm -f "$TUC_ROOT/cmps"
+    if [ "$md5_mode" = with ]; then
+      assert_eq "${c:-0}" 1 "with md5sum: cmp only for the changed name"
+    else
+      [ "${c:-0}" -ge 7 ] || fail "$md5_mode md5sum: every name compared (got ${c:-0} cmp)"
+    fi
+  done
+}

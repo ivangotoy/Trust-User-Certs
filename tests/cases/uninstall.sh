@@ -88,3 +88,13 @@ test_uninstall_keeps_the_pre_v3_cert_dir() {
   assert_file "$TUC_ROOT/data/local/tmp/cert/$TEST_HASH.0" "a file in /data/local/tmp/cert deleted"
   assert_no_file "$TUC_DATA" "data dir left"
 }
+
+# An empty pre-v3 dir holds nothing of the user's: it is removed, so the old
+# module leaves nothing behind.
+test_uninstall_removes_an_empty_pre_v3_cert_dir() {
+  new_device 34
+  mkdir -p "$TUC_ROOT/data/local/tmp/cert"
+  run_uninstall
+  assert_no_file "$TUC_ROOT/data/local/tmp/cert" "empty /data/local/tmp/cert left"
+  assert_no_file "$TUC_DATA" "data dir left"
+}
