@@ -4,8 +4,8 @@
 # action.sh - the root manager's Action button (Magisk v28+, KernelSU,
 # APatch): prints the module status (naming every certificate with a wrong
 # file name and the name it needs), then runs one Live Sync pass. It never
-# runs Force Inject, so it cannot lift the bootloop guard. Exit code: the
-# sync's.
+# runs Force Inject, so it cannot lift the bootloop guard. A failed sync
+# also prints the first errors it logged. Exit code: the sync's.
 
 MODDIR="${0%/*}"
 case "$MODDIR" in
@@ -140,7 +140,20 @@ if [ "$sy_blocked" = 1 ]; then
 elif [ "$sy_rc" = 0 ]; then
   echo "Sync complete"
 else
-  echo "Sync failed - see /data/adb/trust-user-certs/logs/service.log"
+  echo "Sync failed"
+  # The first errors this sync logged (after its own separator), without
+  # the timestamp: plain Magisk has no WebUI to open the log with. Same
+  # subshell as above for the two-word tool prefixes.
+  (
+    set +f
+    unset IFS
+    . "$MODDIR/sh/common.sh"
+    [ -n "$CMD_AWK" ] && [ -f "$LOG_FILE" ] && $CMD_AWK '
+      /^=== .* Manual sync ===$/ { n = 0; next }
+      /^\[ERROR\] / { if (n < 3) { sub(/^\[ERROR\] [^ ]* [^ ]* /, ""); e[++n] = $0 } }
+      END { for (i = 1; i <= n; i++) print "  " e[i] }' "$LOG_FILE" 2>/dev/null
+  )
+  echo "See /data/adb/trust-user-certs/logs/service.log"
 fi
 case "$sy_watcher" in
   restarted) echo "Live Sync watcher restarted" ;;

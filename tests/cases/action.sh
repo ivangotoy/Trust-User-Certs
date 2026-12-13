@@ -117,3 +117,21 @@ test_action_names_a_user_cert_and_a_non_certificate() {
   assert_grep "^  custom junk.txt: is not named <subject_hash_old>.0$" "$TUC_ROOT/action.out" "non-certificate line"
   assert_grep "^  user 12345678.0: Android looks it up as $TEST_HASH.0$" "$TUC_ROOT/action.out" "user-store line"
 }
+
+# A failed sync names its cause from the log: plain Magisk has no WebUI to
+# open service.log with.
+test_action_names_the_error_of_a_failed_sync() {
+  action_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  user_cert other-ca.pem "$OTHER_HASH.0"
+  out=$(TUC_CP_FAIL_SRC=cacerts-added run_mod action.sh)
+  rc=$?
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_eq "$rc" 1 "exit code"
+  assert_eq "$(sed -n '/^Sync failed/{n;p;}' "$TUC_ROOT/action.out")" \
+    "  Staging failed: $TEST_HASH.0 was not copied whole (is /data full?)" "error line under Sync failed (the first user cert copy fails)"
+  assert_eq "$(tail -n 1 "$TUC_ROOT/action.out")" \
+    "See /data/adb/trust-user-certs/logs/service.log" "log path last"
+}
