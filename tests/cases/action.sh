@@ -138,6 +138,27 @@ test_action_names_the_error_of_a_failed_sync() {
     "See /data/adb/trust-user-certs/logs/service.log" "log path last"
 }
 
+# Only this sync's errors count (an older one sits before its separator), and
+# no more than the first three of them.
+test_action_prints_the_first_three_errors_of_this_sync() {
+  action_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  user_cert other-ca.pem "$OTHER_HASH.0"
+  printf '[ERROR] 2026-01-01 00:00:00 OLD\n' >>"$TUC_DATA/logs/service.log"
+  # The first check after the sync's separator logs four errors.
+  printf '%s\n' 'guard_blocked() {' '  case "$(tail -n 1 "$LOG_FILE" 2>/dev/null)" in' \
+    '    "=== "*" Manual sync ===") log_error E1; log_error E2; log_error E3; log_error E4 ;;' \
+    '  esac' '  return 1' '}' >"$TUC_ROOT/hooks.sh"
+  out=$(TUC_CP_FAIL_SRC="cacerts-added/$OTHER_HASH" run_mod action.sh)
+  rc=$?
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_eq "$rc" 1 "exit code"
+  assert_eq "$(sed -n '/^Sync failed/,/^See /p' "$TUC_ROOT/action.out" | sed '1d;$d' | tr '\n' ' ')" \
+    "  E1   E2   E3 " "error lines under Sync failed"
+}
+
 # Every state line the Action button prints for --status (WORKING, PARTIAL
 # and BLOCKED are above): NOT WORKING, READY, rule exclusions, a running
 # watcher and a --status that does not answer.
