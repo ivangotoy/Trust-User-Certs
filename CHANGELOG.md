@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v5.5
 
 **Module**
 - Android 14+: the boot finds zygote by its command line, like the inject, so the deferred inject no longer waits out the 60 s zygote timeout where zygote64's process name is `main`.
@@ -13,7 +13,7 @@
 - A line of only spaces or tabs in `exclude_subjects` is ignored like an empty line. Before, it matched every certificate.
 - Only regular files in Android's user certificate folder are staged. Before, a link there was followed, so the file it pointed at was copied into the trust store.
 - Where `mount` refuses the tmpfs mode option, the plain tmpfs is set to 0755 before any certificate is copied into it; one that cannot be set, or already holds a file, is unmounted and nothing is injected.
-- Removing the module no longer deletes `/data/local/tmp/cert`.
+- Removing the module no longer deletes the files in the pre-v3 `/data/local/tmp/cert`; only an empty one is removed.
 
 **Live Sync**
 - Two Live Sync starts at the same moment no longer both run a watcher.
