@@ -126,12 +126,14 @@ test_action_names_the_error_of_a_failed_sync() {
   run_mod post-fs-data.sh
   run_mod service.sh
   user_cert other-ca.pem "$OTHER_HASH.0"
-  out=$(TUC_CP_FAIL_SRC=cacerts-added run_mod action.sh)
+  # Only the new cert's copy fails: the name staging reports comes from an
+  # awk for-in loop, whose order differs between awks.
+  out=$(TUC_CP_FAIL_SRC="cacerts-added/$OTHER_HASH" run_mod action.sh)
   rc=$?
   printf '%s\n' "$out" >"$TUC_ROOT/action.out"
   assert_eq "$rc" 1 "exit code"
   assert_eq "$(sed -n '/^Sync failed/{n;p;}' "$TUC_ROOT/action.out")" \
-    "  Staging failed: $TEST_HASH.0 was not copied whole (is /data full?)" "error line under Sync failed (the first user cert copy fails)"
+    "  Staging failed: $OTHER_HASH.0 was not copied whole (is /data full?)" "error line under Sync failed"
   assert_eq "$(tail -n 1 "$TUC_ROOT/action.out")" \
     "See /data/adb/trust-user-certs/logs/service.log" "log path last"
 }
