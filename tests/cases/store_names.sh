@@ -107,3 +107,29 @@ test_custom_cert_name_with_a_space_syncs() {
     done
   done
 }
+
+# The same for glob characters: the sync runs where only ca1.pem exists, so
+# a name list expanded as patterns turns ca[1].pem and ca*.pem into ca1.pem.
+test_custom_cert_name_with_a_glob_character_syncs() {
+  for sdk in 33 34; do
+    new_device "$sdk"
+    store=$TUC_SYS
+    [ "$sdk" = 34 ] && store=$TUC_APEX
+    user_cert test-ca.pem "$TEST_HASH.0"
+    user_cert other-ca.pem "$OTHER_HASH.0"
+    out=$(run_mod service.sh --force-inject | tail -n 1)
+    assert_eq "$out" "rc=0" "SDK $sdk: first inject"
+    mkdir -p "$TUC_DATA/certs" "$TUC_ROOT/cwd"
+    : >"$TUC_ROOT/cwd/ca1.pem"
+    for n in "ca[1].pem" "ca*.pem"; do
+      "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/other-ca.pem" "$TUC_DATA/certs/$n"
+    done
+    rm -f "$TUC_USER/$TEST_HASH.0"
+    out=$(cd "$TUC_ROOT/cwd" && run_mod service.sh --sync | tail -n 1)
+    assert_eq "$out" "rc=0" "SDK $sdk: sync rc"
+    assert_no_file "$store/$TEST_HASH.0" "SDK $sdk: removed user cert left the store"
+    for n in "ca[1].pem" "ca*.pem"; do
+      assert_file "$store/$n" "SDK $sdk: custom '$n' in the store"
+    done
+  done
+}
