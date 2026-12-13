@@ -436,8 +436,9 @@ store_fill() {
   if [ "$_sf_rc" -ne 0 ]; then
     # Such a name was copied by this run; a cut file is no certificate, and
     # left in place it would count as trusted in --status. A stage file that
-    # cannot be read is listed too, but its copy failed before it touched
-    # the store: the store's own file of that name stays.
+    # cannot be read is listed too, and the store's file of that name stays:
+    # mostly its copy failed before it touched the store, but a read that
+    # fails partway through the copy can leave a cut file there.
     printf '%s\n' "$_sf_bad" | while IFS= read -r _sf_n; do
       [ -n "$_sf_n" ] || continue
       wc -c <"$CERT_STAGE/$_sf_n" >/dev/null 2>&1 || continue
