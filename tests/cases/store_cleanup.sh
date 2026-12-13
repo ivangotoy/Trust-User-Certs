@@ -116,7 +116,7 @@ test_copy_cut_by_a_read_error_keeps_the_previous_file() {
       else
         assert_no_file "$store/$name" "SDK $sdk $case: cut file left"
       fi
-      assert_no_file "$TUC_DATA/store_prev.tmp" "SDK $sdk $case: saved previous file left"
+      assert_eq "$(ls "$TUC_DATA" | grep -c "^store_prev")" 0 "SDK $sdk $case: saved previous file left"
     done
   done
 }
@@ -141,5 +141,23 @@ test_copy_cut_silently_keeps_the_previous_file() {
     rm -f "$TUC_ROOT/hooks.sh"
     assert_eq "$out" "rc=1" "SDK $sdk: sync rc"
     assert_eq "$(cat "$store/$name" 2>/dev/null)" "$before" "SDK $sdk: previous file whole"
+  done
+}
+
+# A cut copy of a certificate whose new content has the size of the old one
+# gets the old file back, and the sync still fails: the sizes alone match.
+test_cut_copy_of_a_same_size_change_fails_the_sync() {
+  for sdk in 33 34; do
+    new_device "$sdk"
+    store=$TUC_SYS dest=system/etc/security/cacerts
+    [ "$sdk" = 34 ] && store=$TUC_APEX dest=com.android.conscrypt/cacerts
+    mkdir -p "$TUC_DATA/certs"
+    printf 'AAAA\n' >"$TUC_DATA/certs/cust.0"
+    out=$(run_mod service.sh --force-inject | tail -n 1)
+    assert_eq "$out" "rc=0" "SDK $sdk: first inject"
+    printf 'BBBB\n' >"$TUC_DATA/certs/cust.0"
+    out=$(TUC_CP_FAIL_DEST=$dest TUC_CP_FAIL_MODE=truncate run_mod service.sh --sync)
+    assert_eq "$out" "rc=1" "SDK $sdk: sync rc"
+    assert_eq "$(cat "$store/cust.0" 2>/dev/null)" "AAAA" "SDK $sdk: previous file whole"
   done
 }

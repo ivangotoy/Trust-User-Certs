@@ -364,7 +364,8 @@ stage_certs() {
 # did not arrive whole (rc 1). Only what is missing from <store> or differs in
 # size or content is copied: a copy that fails on a full tmpfs then never
 # touches a stock certificate apps already trust.
-# _sf_one <name> - copies one stage file into $_sf_store if it is needed.
+# _sf_one <name> - copies one stage file into $_sf_store if it is needed;
+# prints <name> when its copy did not arrive whole.
 _sf_one() {
   _sf_f="$CERT_STAGE/$1"
   [ -f "$_sf_f" ] || return 0
@@ -383,13 +384,16 @@ _sf_one() {
   # A copy that does not arrive whole (cp fails, or the sizes of the stage
   # file and the copy cannot be read or differ) leaves no cut file: the
   # store's previous file of that name is written back in place, or the
-  # copy is removed (also when the previous file could not be saved).
+  # copy is removed (also when the previous file could not be saved). The
+  # name is reported either way: a previous file of the same size would
+  # pass the closing size check.
   _sf_t="$_sf_store/$1"
   _sf_prev=""
   [ -f "$_sf_t" ] && cp -f "$_sf_t" "$_sf_bak" 2>/dev/null && _sf_prev=1
   cp -f "$_sf_f" "$_sf_store"/ 2>/dev/null && _sf_same_size "$_sf_f" "$_sf_t" && return 0
-  [ -n "$_sf_prev" ] && cat "$_sf_bak" >"$_sf_t" 2>/dev/null && _sf_same_size "$_sf_bak" "$_sf_t" && return 0
-  rm -f "$_sf_t" 2>/dev/null
+  [ -n "$_sf_prev" ] && cat "$_sf_bak" >"$_sf_t" 2>/dev/null && _sf_same_size "$_sf_bak" "$_sf_t" ||
+    rm -f "$_sf_t" 2>/dev/null
+  printf '%s\n' "$1"
 }
 # _sf_same_size <a> <b> - both sizes readable and equal.
 _sf_same_size() {
@@ -398,8 +402,8 @@ _sf_same_size() {
 }
 store_fill() {
   _sf_store="$1"
-  _sf_bak="$DATA_DIR/store_prev.tmp"
-  _sf_bulk=""
+  _sf_bak="$DATA_DIR/store_prev.$$"
+  _sf_bulk="" _sf_failed=""
   if ! dir_has_files "$_sf_store"; then
     _sf_bulk=1
     cp -f "$CERT_STAGE"/* "$_sf_store"/ 2>/dev/null
@@ -439,17 +443,18 @@ store_fill() {
       *) _sf_cand="" ;;
     esac
     if [ -z "$_sf_cnt" ] || [ "$_sf_cnt" = 0 ]; then
-      for _sf_f in "$CERT_STAGE"/*; do
+      _sf_failed=$(for _sf_f in "$CERT_STAGE"/*; do
         _sf_one "${_sf_f##*/}"
-      done
+      done)
     else
-      printf '%s\n' "$_sf_cand" | while IFS= read -r _sf_n; do
+      _sf_failed=$(printf '%s\n' "$_sf_cand" | while IFS= read -r _sf_n; do
         [ -n "$_sf_n" ] && _sf_one "$_sf_n"
-      done
+      done)
     fi
   fi
   _sf_bad=$(sizes_match "$_sf_store" "$CERT_STAGE")
   _sf_rc=$?
+  [ -n "$_sf_failed" ] && _sf_bad="$_sf_failed" _sf_rc=1
   if [ "$_sf_rc" -ne 0 ]; then
     # Into an empty store every file is this run's copy: a cut one is no
     # certificate, and left in place it would count as trusted in --status.
@@ -462,7 +467,7 @@ store_fill() {
     printf '%s\n' "$_sf_bad" | head -n 1
   fi
   rm -f "$_sf_bak" 2>/dev/null
-  unset _sf_store _sf_f _sf_n _sf_need _sf_nl _sf_bad _sf_cmp _sf_cand _sf_cnt _sf_t _sf_prev _sf_bak _sf_bulk _sf_sa _sf_sb
+  unset _sf_store _sf_f _sf_n _sf_need _sf_nl _sf_bad _sf_cmp _sf_cand _sf_cnt _sf_t _sf_prev _sf_bak _sf_bulk _sf_sa _sf_sb _sf_failed
   return "$_sf_rc"
 }
 
