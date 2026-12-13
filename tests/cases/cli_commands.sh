@@ -1,5 +1,6 @@
 # The service.sh commands the WebUI parses: --log, --clear-log, --b64cmd,
-# --certs (its per-source cap) and --watch-start's replies.
+# --certs (its per-source cap), --watch-start's replies and the watcher
+# starts of --sync and --config LIVE_SYNC 1.
 
 test_log_prints_the_tail() {
   new_device 33
@@ -78,4 +79,58 @@ HOOK
   fi
   assert_eq "$(printf '%s\n' "$out" | tr '\n' ' ')" "watcher=started rc=0 " "first start"
   assert_eq "$(printf '%s\n' "$out2" | tr '\n' ' ')" "watcher=already-running rc=0 " "second start"
+}
+
+# stand_in_hook - spawn_detached starts a stand-in watcher, as above.
+stand_in_hook() {
+  cat >"$TUC_ROOT/hooks.sh" <<'HOOK'
+spawn_detached() {
+  sh -c '/bin/sleep 5; :' "$MODDIR/service.sh" </dev/null >/dev/null 2>&1 &
+  echo "$!" >"$WATCH_PID_FILE"
+  echo "$!" >"$R/spawned.pid"
+}
+HOOK
+}
+
+# stand_in_end - ends the stand-in and its sleep.
+stand_in_end() {
+  _pid=$(cat "$TUC_ROOT/spawned.pid" 2>/dev/null)
+  [ -n "$_pid" ] || return 0
+  for _st in /proc/[0-9]*/stat; do
+    _s=$(cat "$_st" 2>/dev/null) || continue
+    _s=${_s##*) }; _s=${_s#* }
+    [ "${_s%% *}" = "$_pid" ] && kill "$(basename "$(dirname "$_st")")" 2>/dev/null
+  done
+  kill "$_pid" 2>/dev/null
+  rm -f "$TUC_ROOT/spawned.pid"
+}
+
+# Force Sync brings back a dead watcher while Live Sync is on (README: Live
+# Sync shows DEAD), and says so; with Live Sync off it starts none.
+test_sync_restarts_a_dead_watcher() {
+  new_device 33
+  user_cert test-ca.pem "$TEST_HASH.0"
+  run_mod service.sh --force-inject >/dev/null
+  out=$(run_mod service.sh --sync)
+  assert_eq "$out" "rc=0" "Live Sync off: no watcher line"
+  printf 'LIVE_SYNC=1\nLOG_LEVEL=2\n' >"$TUC_DATA/config"
+  stand_in_hook
+  out=$(run_mod service.sh --sync)
+  stand_in_end
+  assert_eq "$(printf '%s\n' "$out" | tr '\n' ' ')" "watcher=restarted rc=0 " "dead watcher restarted"
+  assert_grep "Watcher was not running - starting it" "$TUC_LOG" "restart logged"
+  rm -f "$TUC_ROOT/hooks.sh" "$TUC_DATA/watcher.pid"
+  out=$(run_mod service.sh --sync)
+  assert_eq "$(printf '%s\n' "$out" | tr '\n' ' ')" "watcher=failed rc=0 " "a restart that fails is reported, the sync rc stays"
+}
+
+# --config LIVE_SYNC 1 writes the key and starts the watcher.
+test_config_live_sync_on_starts_the_watcher() {
+  new_device 33
+  stand_in_hook
+  out=$(run_mod service.sh --config LIVE_SYNC 1)
+  stand_in_end
+  assert_eq "$(printf '%s\n' "$out" | tr '\n' ' ')" "watcher=started rc=0 " "output"
+  assert_grep "^LIVE_SYNC=1$" "$TUC_DATA/config" "config written"
+  assert_grep "Config: LIVE_SYNC=1" "$TUC_LOG" "change logged"
 }
