@@ -434,10 +434,14 @@ store_fill() {
   _sf_bad=$(sizes_match "$_sf_store" "$CERT_STAGE")
   _sf_rc=$?
   if [ "$_sf_rc" -ne 0 ]; then
-    # Every such name was copied by this run; a cut file is no certificate,
-    # and left in place it would count as trusted in --status.
+    # Such a name was copied by this run; a cut file is no certificate, and
+    # left in place it would count as trusted in --status. A stage file that
+    # cannot be read is listed too, but its copy failed before it touched
+    # the store: the store's own file of that name stays.
     printf '%s\n' "$_sf_bad" | while IFS= read -r _sf_n; do
-      [ -n "$_sf_n" ] && rm -f "$_sf_store/$_sf_n" 2>/dev/null
+      [ -n "$_sf_n" ] || continue
+      wc -c <"$CERT_STAGE/$_sf_n" >/dev/null 2>&1 || continue
+      rm -f "$_sf_store/$_sf_n" 2>/dev/null
     done
     printf '%s\n' "$_sf_bad" | head -n 1
   fi
