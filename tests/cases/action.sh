@@ -135,3 +135,53 @@ test_action_names_the_error_of_a_failed_sync() {
   assert_eq "$(tail -n 1 "$TUC_ROOT/action.out")" \
     "See /data/adb/trust-user-certs/logs/service.log" "log path last"
 }
+
+# Every state line the Action button prints for --status (WORKING, PARTIAL
+# and BLOCKED are above): NOT WORKING, READY, rule exclusions, a running
+# watcher and a --status that does not answer.
+test_action_reports_every_state() {
+  action_device 33
+  out=$(run_mod action.sh)
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_grep "^Status: NOT WORKING - the trust store is not overlaid$" "$TUC_ROOT/action.out" "nothing injected"
+
+  action_device 33
+  run_mod post-fs-data.sh
+  run_mod action.sh >"$TUC_ROOT/action.out"
+  assert_grep "^Status: READY - no certificates installed$" "$TUC_ROOT/action.out" "no certificates"
+  assert_grep "^User certificates: 0/0 trusted$" "$TUC_ROOT/action.out" "no certificates: user line"
+
+  action_device 33
+  user_cert test-ca.pem "$TEST_HASH.0"
+  user_cert other-ca.pem "$OTHER_HASH.0"
+  mkdir -p "$TUC_DATA/certs"
+  "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/test-ca.pem" "$TUC_DATA/certs/$TEST_HASH.0"
+  printf '%s\n' "$TEST_HASH" >"$TUC_DATA/exclude_hashes"
+  run_mod post-fs-data.sh
+  run_mod action.sh >"$TUC_ROOT/action.out"
+  assert_grep "^Status: WORKING$" "$TUC_ROOT/action.out" "rules: state"
+  assert_grep "^User certificates: 1/1 trusted, 1 excluded by rule$" "$TUC_ROOT/action.out" "rules: user line"
+  assert_grep "^Custom certificates: 0/0 trusted, 1 excluded by rule$" "$TUC_ROOT/action.out" "rules: custom line"
+
+  # A stand-in watcher: its argv names this module's service.sh.
+  sh -c '/bin/sleep 5; :' "$TUC_MOD/service.sh" </dev/null >/dev/null 2>&1 &
+  pid=$!
+  echo "$pid" >"$TUC_DATA/watcher.pid"
+  printf 'LIVESYNC_MODE=events\n' >>"$TUC_DATA/stats"
+  run_mod action.sh >"$TUC_ROOT/action.out"
+  for st in /proc/[0-9]*/stat; do
+    s=$(cat "$st" 2>/dev/null) || continue
+    s=${s##*) }; s=${s#* }
+    [ "${s%% *}" = "$pid" ] && kill "$(basename "$(dirname "$st")")" 2>/dev/null
+  done
+  kill "$pid" 2>/dev/null
+  assert_grep "^Live Sync: running (events)$" "$TUC_ROOT/action.out" "running watcher"
+
+  mv "$TUC_MOD/service.sh" "$TUC_MOD/service.sh.off"
+  out=$(run_mod action.sh)
+  rc=$?
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_eq "$rc" 1 "no service.sh: exit code"
+  assert_grep "^Status: unknown (service.sh --status did not answer)$" "$TUC_ROOT/action.out" "no service.sh: status"
+  assert_grep "^Sync failed$" "$TUC_ROOT/action.out" "no service.sh: sync"
+}
