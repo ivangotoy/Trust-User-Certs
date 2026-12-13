@@ -380,11 +380,28 @@ _sf_one() {
       [ "$_sf_cmp" = 1 ] || [ -f "$USER_CERT_DIR/$1" ] || [ -f "$CUSTOM_CERT_DIR/$1" ] || return 0
       ;;
   esac
-  cp -f "$_sf_f" "$_sf_store"/ 2>/dev/null
+  # A copy that does not arrive whole (cp fails, or the sizes of the stage
+  # file and the copy cannot be read or differ) leaves no cut file: the
+  # store's previous file of that name is written back in place, or the
+  # copy is removed (also when the previous file could not be saved).
+  _sf_t="$_sf_store/$1"
+  _sf_prev=""
+  [ -f "$_sf_t" ] && cp -f "$_sf_t" "$_sf_bak" 2>/dev/null && _sf_prev=1
+  cp -f "$_sf_f" "$_sf_store"/ 2>/dev/null && _sf_same_size "$_sf_f" "$_sf_t" && return 0
+  [ -n "$_sf_prev" ] && cat "$_sf_bak" >"$_sf_t" 2>/dev/null && _sf_same_size "$_sf_bak" "$_sf_t" && return 0
+  rm -f "$_sf_t" 2>/dev/null
+}
+# _sf_same_size <a> <b> - both sizes readable and equal.
+_sf_same_size() {
+  _sf_sa=$(wc -c <"$1" 2>/dev/null) && _sf_sb=$(wc -c <"$2" 2>/dev/null) &&
+    [ "$((_sf_sa))" -eq "$((_sf_sb))" ]
 }
 store_fill() {
   _sf_store="$1"
+  _sf_bak="$DATA_DIR/store_prev.tmp"
+  _sf_bulk=""
   if ! dir_has_files "$_sf_store"; then
+    _sf_bulk=1
     cp -f "$CERT_STAGE"/* "$_sf_store"/ 2>/dev/null
   else
     _sf_need=$(sizes_match "$_sf_store" "$CERT_STAGE")
@@ -434,19 +451,18 @@ store_fill() {
   _sf_bad=$(sizes_match "$_sf_store" "$CERT_STAGE")
   _sf_rc=$?
   if [ "$_sf_rc" -ne 0 ]; then
-    # Such a name was copied by this run; a cut file is no certificate, and
-    # left in place it would count as trusted in --status. A stage file that
-    # cannot be read is listed too, and the store's file of that name stays:
-    # mostly its copy failed before it touched the store, but a read that
-    # fails partway through the copy can leave a cut file there.
-    printf '%s\n' "$_sf_bad" | while IFS= read -r _sf_n; do
+    # Into an empty store every file is this run's copy: a cut one is no
+    # certificate, and left in place it would count as trusted in --status.
+    # Copies one by one (_sf_one) already put back or removed their own; a
+    # name listed there is the store's own file, which stays.
+    [ -n "$_sf_bulk" ] && printf '%s\n' "$_sf_bad" | while IFS= read -r _sf_n; do
       [ -n "$_sf_n" ] || continue
-      wc -c <"$CERT_STAGE/$_sf_n" >/dev/null 2>&1 || continue
       rm -f "$_sf_store/$_sf_n" 2>/dev/null
     done
     printf '%s\n' "$_sf_bad" | head -n 1
   fi
-  unset _sf_store _sf_f _sf_n _sf_need _sf_nl _sf_bad _sf_cmp _sf_cand _sf_cnt
+  rm -f "$_sf_bak" 2>/dev/null
+  unset _sf_store _sf_f _sf_n _sf_need _sf_nl _sf_bad _sf_cmp _sf_cand _sf_cnt _sf_t _sf_prev _sf_bak _sf_bulk _sf_sa _sf_sb
   return "$_sf_rc"
 }
 

@@ -61,3 +61,85 @@ EOF
     assert_file "$store/$TEST_HASH.0" "SDK $sdk: user cert kept"
   done
 }
+
+# cut_read_hook <name> - wc fails on the stage's <name>, as a file or on
+# stdin, once the store fill runs: its read fails partway through.
+cut_read_hook() {
+  cat >"$TUC_ROOT/hooks.sh" <<EOF
+wc() {
+  if [ -n "\${_sf_store:-}" ]; then
+    case "\$(readlink /proc/self/fd/0 2>/dev/null)" in
+      */cert_stage/$1) echo "wc: read error" >&2; return 1 ;;
+    esac
+    _w_rc=0
+    for _w_a in "\$@"; do
+      case "\$_w_a" in
+        */cert_stage/$1) echo "wc: \$_w_a: read error" >&2; _w_rc=1 ;;
+        *) set -- "\$@" "\$_w_a" ;;
+      esac
+      shift
+    done
+    [ "\$_w_rc" = 1 ] && [ \$# -le 1 ] && return 1
+    command wc "\$@" || return
+    return "\$_w_rc"
+  fi
+  command wc "\$@"
+}
+EOF
+}
+
+# A stage file whose read fails partway through its copy into the live store
+# (the copy is cut, wc cannot read the stage file either) leaves no cut file:
+# the previous file of that name stays whole, or there is none, and the sync
+# fails.
+test_copy_cut_by_a_read_error_keeps_the_previous_file() {
+  for sdk in 33 34; do
+    for case in changed stock new; do
+      new_device "$sdk"
+      store=$TUC_SYS dest=system/etc/security/cacerts
+      [ "$sdk" = 34 ] && store=$TUC_APEX dest=com.android.conscrypt/cacerts
+      [ "$case" = stock ] || user_cert test-ca.pem "$TEST_HASH.0"
+      out=$(run_mod service.sh --force-inject | tail -n 1)
+      assert_eq "$out" "rc=0" "SDK $sdk $case: first inject"
+      case "$case" in
+        changed) name=$TEST_HASH.0; before=$(cat "$store/$name")
+          "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/other-ca.pem" "$TUC_USER/$name" ;;
+        stock) name=0000000a.0; before="stock 0000000a"; user_cert test-ca.pem "$name" ;;
+        new) name=$OTHER_HASH.0; before=""; user_cert other-ca.pem "$name" ;;
+      esac
+      cut_read_hook "$name"
+      out=$(TUC_CP_FAIL_DEST=$dest TUC_CP_FAIL_MODE=truncate run_mod service.sh --sync)
+      rm -f "$TUC_ROOT/hooks.sh"
+      assert_eq "$out" "rc=1" "SDK $sdk $case: sync rc"
+      if [ -n "$before" ]; then
+        assert_eq "$(cat "$store/$name" 2>/dev/null)" "$before" "SDK $sdk $case: previous file whole"
+      else
+        assert_no_file "$store/$name" "SDK $sdk $case: cut file left"
+      fi
+      assert_no_file "$TUC_DATA/store_prev.tmp" "SDK $sdk $case: saved previous file left"
+    done
+  done
+}
+
+# The same when cp reports success for a cut copy.
+test_copy_cut_silently_keeps_the_previous_file() {
+  for sdk in 33 34; do
+    new_device "$sdk"
+    store=$TUC_SYS
+    [ "$sdk" = 34 ] && store=$TUC_APEX
+    name=$TEST_HASH.0
+    user_cert test-ca.pem "$name"
+    out=$(run_mod service.sh --force-inject | tail -n 1)
+    assert_eq "$out" "rc=0" "SDK $sdk: first inject"
+    before=$(cat "$store/$name")
+    "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/other-ca.pem" "$TUC_USER/$name"
+    # cp cuts this name's copy into the store and returns 0.
+    printf '%s\n' 'cp() {' '  command cp "$@" || return' '  for _c_a in "$@"; do _c_l=$_c_a; done' \
+      "  case \"\$1 \$2 \$_c_l\" in *\"/cert_stage/$name \"*/cacerts/) printf cut >\"\${_c_l%/}/$name\" ;; esac" \
+      '  return 0' '}' >"$TUC_ROOT/hooks.sh"
+    out=$(run_mod service.sh --sync)
+    rm -f "$TUC_ROOT/hooks.sh"
+    assert_eq "$out" "rc=1" "SDK $sdk: sync rc"
+    assert_eq "$(cat "$store/$name" 2>/dev/null)" "$before" "SDK $sdk: previous file whole"
+  done
+}
