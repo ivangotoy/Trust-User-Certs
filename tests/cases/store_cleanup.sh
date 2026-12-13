@@ -146,18 +146,59 @@ test_copy_cut_silently_keeps_the_previous_file() {
 
 # A cut copy of a certificate whose new content has the size of the old one
 # gets the old file back, and the sync still fails: the sizes alone match.
+# The same when the old file could not be saved and nothing was copied.
 test_cut_copy_of_a_same_size_change_fails_the_sync() {
-  for sdk in 33 34; do
-    new_device "$sdk"
+  for sdk in 33 34 33u 34u; do
+    new_device "${sdk%u}"
     store=$TUC_SYS dest=system/etc/security/cacerts
-    [ "$sdk" = 34 ] && store=$TUC_APEX dest=com.android.conscrypt/cacerts
+    [ "${sdk%u}" = 34 ] && store=$TUC_APEX dest=com.android.conscrypt/cacerts
+    mode=truncate
+    [ "$sdk" = "${sdk%u}" ] || dest=store_prev mode=
     mkdir -p "$TUC_DATA/certs"
     printf 'AAAA\n' >"$TUC_DATA/certs/cust.0"
     out=$(run_mod service.sh --force-inject | tail -n 1)
     assert_eq "$out" "rc=0" "SDK $sdk: first inject"
     printf 'BBBB\n' >"$TUC_DATA/certs/cust.0"
-    out=$(TUC_CP_FAIL_DEST=$dest TUC_CP_FAIL_MODE=truncate run_mod service.sh --sync)
+    out=$(TUC_CP_FAIL_DEST=$dest TUC_CP_FAIL_MODE=$mode run_mod service.sh --sync)
     assert_eq "$out" "rc=1" "SDK $sdk: sync rc"
     assert_eq "$(cat "$store/cust.0" 2>/dev/null)" "AAAA" "SDK $sdk: previous file whole"
+  done
+}
+
+# A previous file that cannot be saved first is never copied over: with the
+# copy failing too, the store keeps its own file, and the sync fails.
+test_unsaved_previous_file_is_not_copied_over() {
+  for sdk in 33 34; do
+    new_device "$sdk"
+    store=$TUC_SYS
+    [ "$sdk" = 34 ] && store=$TUC_APEX
+    user_cert test-ca.pem "$TEST_HASH.0"
+    out=$(run_mod service.sh --force-inject | tail -n 1)
+    assert_eq "$out" "rc=0" "SDK $sdk: first inject"
+    # No md5sum either (it could not read the file): every name is walked.
+    cut_read_hook 0000000a.0
+    printf 'CMD_MD5SUM=\n' >>"$TUC_ROOT/hooks.sh"
+    out=$(TUC_CP_FAIL_SRC=cert_stage/0000000a.0 TUC_CP_FAIL_DEST=store_prev run_mod service.sh --sync)
+    rm -f "$TUC_ROOT/hooks.sh"
+    assert_eq "$out" "rc=1" "SDK $sdk: sync rc"
+    assert_eq "$(cat "$store/0000000a.0" 2>/dev/null)" "stock 0000000a" "SDK $sdk: stock cert kept"
+  done
+}
+
+# A cut fill of a fresh tmpfs that cannot be unmounted again leaves no cut
+# file in it: every file there is this run's copy.
+test_cut_fill_of_a_tmpfs_that_stays_leaves_no_cut_file() {
+  new_device 33
+  user_cert test-ca.pem "$TEST_HASH.0"
+  printf '%s\n' 'umount() { [ "$1" = "$SYSTEM_CERT_DIR" ] && return 1; command umount "$@"; }' >"$TUC_ROOT/hooks.sh"
+  TUC_CP_FAIL_DEST=/system/etc/security/cacerts TUC_CP_FAIL_MODE=truncate
+  export TUC_CP_FAIL_DEST TUC_CP_FAIL_MODE
+  run_mod post-fs-data.sh
+  unset TUC_CP_FAIL_DEST TUC_CP_FAIL_MODE
+  assert_eq "$(stat_of INJECT_OK)" 0 "INJECT_OK"
+  assert_no_file "$TUC_SYS/$TEST_HASH.0" "cut user cert left"
+  for s in 0000000a 0000000b 0000000c; do
+    [ -f "$TUC_SYS/$s.0" ] || continue
+    assert_eq "$(cat "$TUC_SYS/$s.0")" "stock $s" "cut stock cert $s left"
   done
 }

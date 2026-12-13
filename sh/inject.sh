@@ -384,15 +384,23 @@ _sf_one() {
   # A copy that does not arrive whole (cp fails, or the sizes of the stage
   # file and the copy cannot be read or differ) leaves no cut file: the
   # store's previous file of that name is written back in place, or the
-  # copy is removed (also when the previous file could not be saved). The
-  # name is reported either way: a previous file of the same size would
-  # pass the closing size check.
+  # copy is removed when there was none. A previous file that cannot be
+  # saved first is not copied over. The name is reported in each case: a
+  # previous file of the same size would pass the closing size check.
+  # stdout carries only these names.
   _sf_t="$_sf_store/$1"
   _sf_prev=""
-  [ -f "$_sf_t" ] && cp -f "$_sf_t" "$_sf_bak" 2>/dev/null && _sf_prev=1
+  if [ -f "$_sf_t" ]; then
+    if ! cp -f "$_sf_t" "$_sf_bak" 2>/dev/null; then
+      printf '%s\n' "$1"
+      return 0
+    fi
+    _sf_prev=1
+  fi
   cp -f "$_sf_f" "$_sf_store"/ 2>/dev/null && _sf_same_size "$_sf_f" "$_sf_t" && return 0
-  [ -n "$_sf_prev" ] && cat "$_sf_bak" >"$_sf_t" 2>/dev/null && _sf_same_size "$_sf_bak" "$_sf_t" ||
+  if [ -z "$_sf_prev" ] || ! cat "$_sf_bak" >"$_sf_t" 2>/dev/null || ! _sf_same_size "$_sf_bak" "$_sf_t"; then
     rm -f "$_sf_t" 2>/dev/null
+  fi
   printf '%s\n' "$1"
 }
 # _sf_same_size <a> <b> - both sizes readable and equal.
