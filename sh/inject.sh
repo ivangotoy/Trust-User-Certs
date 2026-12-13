@@ -376,11 +376,12 @@ store_fill() {
     # of stage files hashed; none hashed (or no md5sum/awk) means every name.
     # A name is all of the line after md5sum's separator, so it may hold
     # spaces; a line md5sum escaped or split (a backslash or newline in a
-    # name) is no "<hash> <name>" line and also means every name.
+    # name) is no "<hash> <name>" line and also means every name. So does a
+    # stage file md5sum could not read: it has no line, and no name to list.
     _sf_cand=""
     if [ -n "$CMD_MD5SUM" ] && [ -n "$CMD_AWK" ]; then
       _sf_cand=$({
-        $CMD_MD5SUM "$CERT_STAGE"/* 2>/dev/null
+        $CMD_MD5SUM "$CERT_STAGE"/* 2>/dev/null || echo '!'
         echo '--'
         $CMD_MD5SUM "$_sf_store"/* 2>/dev/null
       } | $CMD_AWK '

@@ -133,3 +133,29 @@ test_custom_cert_name_with_a_glob_character_syncs() {
     done
   done
 }
+
+# An md5sum that hashes the other stage files but cannot read one (a read
+# error, rc 1) gives that name no hash: it is still compared, so a changed
+# certificate of the same size replaces the store's old copy.
+test_a_stage_file_md5sum_cannot_read_is_still_compared() {
+  for sdk in 33 34; do
+    new_device "$sdk"
+    store=$TUC_SYS
+    [ "$sdk" = 34 ] && store=$TUC_APEX
+    mkdir -p "$TUC_DATA/certs"
+    printf 'AAAA\n' >"$TUC_DATA/certs/cust.0"
+    out=$(run_mod service.sh --force-inject | tail -n 1)
+    assert_eq "$out" "rc=0" "SDK $sdk: first inject"
+    assert_eq "$(cat "$store/cust.0")" "AAAA" "SDK $sdk: precondition: first version live"
+    printf 'BBBB\n' >"$TUC_DATA/certs/cust.0"
+    # md5sum of the stage's cust.0 fails; every other call is the real one.
+    printf '%s\n' '#!/bin/sh' '[ $# -eq 0 ] && exec md5sum' 'rc=0' 'for a in "$@"; do' \
+      '  case "$a" in */cert_stage/cust.0) echo "md5sum: $a: I/O error" >&2; rc=1; continue ;; esac' \
+      '  md5sum "$a" || rc=1' 'done' 'exit "$rc"' >"$TUC_ROOT/md5sum"
+    "$TUC_REAL_CHMOD" 755 "$TUC_ROOT/md5sum"
+    printf 'CMD_MD5SUM="$R/md5sum"\n' >"$TUC_ROOT/hooks.sh"
+    out=$(run_mod service.sh --sync)
+    assert_eq "$out" "rc=0" "SDK $sdk: sync rc"
+    assert_eq "$(cat "$store/cust.0")" "BBBB" "SDK $sdk: changed certificate in the store"
+  done
+}
