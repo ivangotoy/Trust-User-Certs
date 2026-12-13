@@ -31,6 +31,7 @@
 - Behaviour tests for the Action button, the command line, Live Sync events and watcher stop, rule files, the user certificate folder, uninstall and the staging fixes.
 
 ### Fork build (Forgejo)
+- A custom certificate whose file name holds a space no longer makes every sync fail. The faster store fill of v5.5 split such a name in two, so the sync stopped before its deletion pass and a user certificate removed in Android settings stayed in the trust store.
 - Releases no longer merge upstream changes on their own: a release stops when upstream has commits that are not in the fork yet, so only upstream code merged (and reviewed) in the fork is released.
 - Each release page links the changelog and lists the commits since the previous release.
 - Releases add a detached Ed25519 signature (`<zip>.sig`) next to the zip; `release-signing.pub` in the repository verifies it (README, Installation). A release without its signing key stops before anything is published.

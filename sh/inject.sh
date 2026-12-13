@@ -374,6 +374,9 @@ store_fill() {
     # dir and one awk, instead of a cmp for each of ~150 certificates (150
     # program starts cost ~3 s on the phone). The first line is the number
     # of stage files hashed; none hashed (or no md5sum/awk) means every name.
+    # A name is all of the line after md5sum's separator, so it may hold
+    # spaces; a line md5sum escaped or split (a backslash or newline in a
+    # name) is no "<hash> <name>" line and also means every name.
     _sf_cand=""
     if [ -n "$CMD_MD5SUM" ] && [ -n "$CMD_AWK" ]; then
       _sf_cand=$({
@@ -382,10 +385,12 @@ store_fill() {
         $CMD_MD5SUM "$_sf_store"/* 2>/dev/null
       } | $CMD_AWK '
         $0 == "--" { st = 1; next }
-        { n = $NF; sub(/.*\//, "", n) }
+        !/^[0-9a-f]+ [ *]/ { bad = 1; next }
+        { n = $0; sub(/^[0-9a-f]+ [ *]/, "", n); sub(/.*\//, "", n) }
         !st { h[n] = $1; c++; next }
         { s[n] = $1 }
         END {
+          if (bad) { print 0; exit }
           print c + 0
           for (n in h) if (!(n in s) || s[n] != h[n]) print n
         }')
@@ -400,8 +405,8 @@ store_fill() {
         _sf_one "${_sf_f##*/}"
       done
     else
-      for _sf_n in $_sf_cand; do
-        _sf_one "$_sf_n"
+      printf '%s\n' "$_sf_cand" | while IFS= read -r _sf_n; do
+        [ -n "$_sf_n" ] && _sf_one "$_sf_n"
       done
     fi
   fi

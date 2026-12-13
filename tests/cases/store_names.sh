@@ -80,3 +80,30 @@ test_store_fill_compares_by_hash() {
     fi
   done
 }
+
+# A custom certificate whose file name holds a space or a glob character
+# reaches the store by sync, and the sync still removes a deleted user
+# certificate. The sync runs in the custom folder, where an unquoted name
+# like ca[1].pem would expand to ca1.pem.
+test_custom_cert_name_with_a_space_syncs() {
+  for sdk in 33 34; do
+    new_device "$sdk"
+    store=$TUC_SYS
+    [ "$sdk" = 34 ] && store=$TUC_APEX
+    user_cert test-ca.pem "$TEST_HASH.0"
+    user_cert other-ca.pem "$OTHER_HASH.0"
+    out=$(run_mod service.sh --force-inject | tail -n 1)
+    assert_eq "$out" "rc=0" "SDK $sdk: first inject"
+    mkdir -p "$TUC_DATA/certs"
+    for n in "my ca.pem" "ca[1].pem" "ca1.pem" "ca*.pem"; do
+      "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/other-ca.pem" "$TUC_DATA/certs/$n"
+    done
+    rm -f "$TUC_USER/$TEST_HASH.0"
+    out=$(cd "$TUC_DATA/certs" && run_mod service.sh --sync | tail -n 1)
+    assert_eq "$out" "rc=0" "SDK $sdk: sync rc"
+    assert_no_file "$store/$TEST_HASH.0" "SDK $sdk: removed user cert left the store"
+    for n in "my ca.pem" "ca[1].pem" "ca1.pem" "ca*.pem"; do
+      assert_file "$store/$n" "SDK $sdk: custom '$n' in the store"
+    done
+  done
+}
