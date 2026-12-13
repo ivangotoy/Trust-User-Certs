@@ -1,6 +1,6 @@
 {
-  "version": "v5.4-ci22",
-  "versionCode": 23,
-  "zipUrl": "https://git.digtvbg.com/ivangotoy/Trust-User-Certs/releases/download/v5.4-ci22/Trust-User-Certs-v5.4-ci22.zip",
-  "changelog": "https://git.digtvbg.com/ivangotoy/Trust-User-Certs/raw/commit/efd74b0b1c3d225080ec6919286c34f4d2a92ee2/CHANGELOG.md"
+  "version": "v5.5-ci23",
+  "versionCode": 24,
+  "zipUrl": "https://git.digtvbg.com/ivangotoy/Trust-User-Certs/releases/download/v5.5-ci23/Trust-User-Certs-v5.5-ci23.zip",
+  "changelog": "https://git.digtvbg.com/ivangotoy/Trust-User-Certs/raw/commit/29d7cd8577dcefd339d2dd24b94cefc7f3d4b052/CHANGELOG.md"
 }
