@@ -49,6 +49,9 @@
 ### Fork build after v5.5-ci27
 - Release pipeline hardening (720107e): code that runs during the build step can no longer write the runner's `GITHUB_ENV` and `GITHUB_PATH` files, which the runner applies to the release step that holds the release token and the signing key. The build stops when one of them changed. The module's files are unchanged in this release.
 
+### Fork build after v5.5-ci28
+- The Action button runs its sync first and then shows the status, so one press reports the state that sync left. Before, it showed the status read before the sync (the order since the button came in), so a press that put a new certificate into the trust store still said PARTIAL until the next press.
+
 ## v5.4
 
 **Module**

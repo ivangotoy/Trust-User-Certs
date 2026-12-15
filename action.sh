@@ -2,9 +2,9 @@
 # shellcheck shell=ash
 #
 # action.sh - the root manager's Action button (Magisk v28+, KernelSU,
-# APatch): prints the module status (naming every certificate with a wrong
-# file name and the name it needs), then runs one Live Sync pass. It never
-# runs Force Inject, so it cannot lift the bootloop guard. A failed sync
+# APatch): runs one Live Sync pass, then prints the module status it left
+# (naming every certificate with a wrong file name and the name it needs). It
+# never runs Force Inject, so it cannot lift the bootloop guard. A failed sync
 # also prints the first errors it logged, or that another sync was running.
 # Exit code: the sync's.
 
@@ -33,6 +33,57 @@ NL='
 # Lines of key=value; no here-document (its temp file needs a writable TMPDIR).
 set -f
 IFS=$NL
+
+# The sync first, so the status below is the state this press left.
+echo "Syncing..."
+sy_rc="" sy_blocked=0 sy_busy=0 sy_watcher=""
+for l in $(sh "$SVC" --sync 2>/dev/null); do
+  k=${l%%=*} v=${l#*=}
+  case "$k" in
+    rc) sy_rc=$v ;;
+    blocked) sy_blocked=$v ;;
+    busy) sy_busy=$v ;;
+    watcher) sy_watcher=$v ;;
+  esac
+done
+if [ "$sy_blocked" = 1 ]; then
+  # The command too: plain Magisk has no WebUI with Reset Fail Counter.
+  echo "Sync skipped - the bootloop guard is active. Reset Fail Counter or Force Inject (WebUI) lifts it, or as root:"
+  echo "  sh $MODDIR/service.sh --reset-fail"
+elif [ "$sy_rc" = 0 ]; then
+  echo "Sync complete"
+elif [ "$sy_busy" = 1 ]; then
+  # From the sync's own answer: the log after its separator can hold another
+  # sync's lines, as that sync held the lock all along.
+  echo "Sync failed"
+  echo "  Live sync skipped - another sync is still running"
+  echo "See /data/adb/trust-user-certs/logs/service.log"
+else
+  echo "Sync failed"
+  # The first errors this sync logged, without the timestamp: plain Magisk
+  # has no WebUI to open the log with. Only those between its separator and
+  # its "Live sync failed" line, both written while it held the sync lock: a
+  # watcher sync logs before or after them. A subshell as for the wrong-name
+  # listing below, for the two-word tool prefixes.
+  (
+    set +f
+    unset IFS
+    . "$MODDIR/sh/common.sh"
+    [ -n "$CMD_AWK" ] && [ -f "$LOG_FILE" ] && $CMD_AWK '
+      /^=== .* Manual sync ===$/ { n = 0; done = 0; next }
+      done { next }
+      /^\[ERROR\] [^ ]* [^ ]* Live sync failed \(rc=[0-9]+\)$/ { done = 1; next }
+      /^\[ERROR\] / { if (n < 3) { sub(/^\[ERROR\] [^ ]* [^ ]* /, ""); e[++n] = $0 } }
+      END { for (i = 1; i <= n; i++) print "  " e[i] }' "$LOG_FILE" 2>/dev/null
+  )
+  echo "See /data/adb/trust-user-certs/logs/service.log"
+fi
+case "$sy_watcher" in
+  restarted) echo "Live Sync watcher restarted" ;;
+  failed) echo "Live Sync watcher could not be started" ;;
+esac
+
+echo ""
 for l in $(sh "$SVC" --status 2>/dev/null); do
   k=${l%%=*} v=${l#*=}
   case "$k" in
@@ -125,54 +176,6 @@ else
   echo "Fail counter: $st_fail/$st_limit"
 fi
 
-echo ""
-echo "Syncing..."
-sy_rc="" sy_blocked=0 sy_busy=0 sy_watcher=""
-for l in $(sh "$SVC" --sync 2>/dev/null); do
-  k=${l%%=*} v=${l#*=}
-  case "$k" in
-    rc) sy_rc=$v ;;
-    blocked) sy_blocked=$v ;;
-    busy) sy_busy=$v ;;
-    watcher) sy_watcher=$v ;;
-  esac
-done
-if [ "$sy_blocked" = 1 ]; then
-  # The command too: plain Magisk has no WebUI with Reset Fail Counter.
-  echo "Sync skipped - the bootloop guard is active. Reset Fail Counter or Force Inject (WebUI) lifts it, or as root:"
-  echo "  sh $MODDIR/service.sh --reset-fail"
-elif [ "$sy_rc" = 0 ]; then
-  echo "Sync complete"
-elif [ "$sy_busy" = 1 ]; then
-  # From the sync's own answer: the log after its separator can hold another
-  # sync's lines, as that sync held the lock all along.
-  echo "Sync failed"
-  echo "  Live sync skipped - another sync is still running"
-  echo "See /data/adb/trust-user-certs/logs/service.log"
-else
-  echo "Sync failed"
-  # The first errors this sync logged, without the timestamp: plain Magisk
-  # has no WebUI to open the log with. Only those between its separator and
-  # its "Live sync failed" line, both written while it held the sync lock: a
-  # watcher sync logs before or after them. Same subshell as above for the
-  # two-word tool prefixes.
-  (
-    set +f
-    unset IFS
-    . "$MODDIR/sh/common.sh"
-    [ -n "$CMD_AWK" ] && [ -f "$LOG_FILE" ] && $CMD_AWK '
-      /^=== .* Manual sync ===$/ { n = 0; done = 0; next }
-      done { next }
-      /^\[ERROR\] [^ ]* [^ ]* Live sync failed \(rc=[0-9]+\)$/ { done = 1; next }
-      /^\[ERROR\] / { if (n < 3) { sub(/^\[ERROR\] [^ ]* [^ ]* /, ""); e[++n] = $0 } }
-      END { for (i = 1; i <= n; i++) print "  " e[i] }' "$LOG_FILE" 2>/dev/null
-  )
-  echo "See /data/adb/trust-user-certs/logs/service.log"
-fi
-case "$sy_watcher" in
-  restarted) echo "Live Sync watcher restarted" ;;
-  failed) echo "Live Sync watcher could not be started" ;;
-esac
 case "$sy_rc" in
   '' | *[!0-9]*) exit 1 ;;
 esac

@@ -1,4 +1,4 @@
-# action.sh - the root manager's Action button: the status, then one sync.
+# action.sh - the root manager's Action button: one sync, then the status.
 
 action_device() {
   new_device "$1"
@@ -16,9 +16,9 @@ test_action_shows_the_status_and_syncs() {
   printf '%s\n' "$out" >"$TUC_ROOT/action.out"
   assert_eq "$rc" 0 "exit code"
   assert_grep "^TrustUserCerts v" "$TUC_ROOT/action.out" "version line"
-  assert_grep "^Status: PARTIAL - not every certificate is in the store$" "$TUC_ROOT/action.out" "state (status read before the sync)"
-  assert_grep "^Store: 4 certificates (apex)$" "$TUC_ROOT/action.out" "store line"
-  assert_grep "^User certificates: 1/2 trusted$" "$TUC_ROOT/action.out" "user line (status read before the sync)"
+  assert_grep "^Status: WORKING$" "$TUC_ROOT/action.out" "state (status read after the sync)"
+  assert_grep "^Store: 5 certificates (apex)$" "$TUC_ROOT/action.out" "store line (status read after the sync)"
+  assert_grep "^User certificates: 2/2 trusted$" "$TUC_ROOT/action.out" "user line (status read after the sync)"
   assert_grep "^Live Sync: off$" "$TUC_ROOT/action.out" "Live Sync line"
   assert_grep "^Fail counter: 0/3$" "$TUC_ROOT/action.out" "fail counter line"
   assert_grep "^Sync complete$" "$TUC_ROOT/action.out" "sync result"
@@ -27,6 +27,25 @@ test_action_shows_the_status_and_syncs() {
   run_mod action.sh >"$TUC_ROOT/action.out"
   assert_grep "^Status: WORKING$" "$TUC_ROOT/action.out" "state after the sync"
   assert_grep "^User certificates: 2/2 trusted$" "$TUC_ROOT/action.out" "user line after the sync"
+}
+
+# One press reports the state its own sync left: a new user certificate the
+# sync puts into the store shows as trusted on that same press, and the status
+# follows the sync result.
+test_action_shows_the_state_after_its_sync() {
+  action_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  user_cert other-ca.pem "$OTHER_HASH.0"
+  out=$(run_mod action.sh)
+  rc=$?
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_eq "$rc" 0 "exit code"
+  assert_grep "^Status: WORKING$" "$TUC_ROOT/action.out" "state after this press's sync"
+  assert_grep "^User certificates: 2/2 trusted$" "$TUC_ROOT/action.out" "user line after this press's sync"
+  assert_eq "$(sed -n '/^Sync complete$/,$p' "$TUC_ROOT/action.out" | grep -c '^Status: ')" 1 \
+    "the status follows the sync result"
 }
 
 test_action_does_not_inject_while_blocked() {
@@ -138,8 +157,8 @@ test_action_names_the_error_of_a_failed_sync() {
   assert_eq "$rc" 1 "exit code"
   assert_eq "$(sed -n '/^Sync failed/{n;p;}' "$TUC_ROOT/action.out")" \
     "  Staging failed: $OTHER_HASH.0 was not copied whole (is /data full?)" "error line under Sync failed"
-  assert_eq "$(tail -n 1 "$TUC_ROOT/action.out")" \
-    "See /data/adb/trust-user-certs/logs/service.log" "log path last"
+  assert_eq "$(sed -n '/^Sync failed/,$p' "$TUC_ROOT/action.out" | grep -v '^  ' | sed -n 2p)" \
+    "See /data/adb/trust-user-certs/logs/service.log" "log path after the errors"
 }
 
 # Only this sync's errors count (an older one sits before its separator), and
@@ -254,8 +273,12 @@ HOOK
 # and BLOCKED are above): NOT WORKING, READY, rule exclusions, a running
 # watcher and a --status that does not answer.
 test_action_reports_every_state() {
+  # The status is read after the sync, which injects when nothing is: a mount
+  # that fails keeps the store as it is.
   action_device 33
+  printf '%s\n' 'mount() { return 1; }' >"$TUC_ROOT/hooks.sh"
   out=$(run_mod action.sh)
+  rm -f "$TUC_ROOT/hooks.sh"
   printf '%s\n' "$out" >"$TUC_ROOT/action.out"
   assert_grep "^Status: NOT WORKING - the trust store is not overlaid$" "$TUC_ROOT/action.out" "nothing injected"
 
