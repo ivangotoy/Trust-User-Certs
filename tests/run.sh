@@ -716,7 +716,8 @@ EOF
             GITHUB_OUTPUT="$_a/outputcmd.txt" GITHUB_STATE="$_a/statecmd.txt" GITHUB_STEP_SUMMARY="$_a/SUMMARY.md" \
             bash .forgejo/module-ci.sh build "$_b") > "$_b/out.log" 2>&1 || _rc=$?
         if [ "$1" = none ]; then
-            if [ "$_rc" = 0 ] && [ "$(grep -c . "$_b/.ci-out/modes" 2>/dev/null)" = 5 ] && ! grep -v -q '^644 ' "$_b/.ci-out/modes"; then
+            if [ "$_rc" = 0 ] && [ "$(grep -c . "$_b/.ci-out/modes" 2>/dev/null)" = 5 ] && ! grep -v -q '^644 ' "$_b/.ci-out/modes" \
+                && grep -q '^==> file-command files locked for the build: GITHUB_ENV=644 GITHUB_PATH=644 GITHUB_OUTPUT=644 GITHUB_STATE=644 GITHUB_STEP_SUMMARY=644$' "$_b/out.log"; then
                 ok "module-ci.sh build step: the step's file-command files are not writable by group or others during the build"
             else
                 ko "module-ci.sh build step: file-command files during the build (rc=$_rc): $(tr '\n' ' ' < "$_b/.ci-out/modes" 2>/dev/null) $(tail -n 1 "$_b/out.log")"

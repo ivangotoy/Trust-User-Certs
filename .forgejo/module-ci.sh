@@ -125,12 +125,15 @@ if [ "$MODE" = build ]; then
     # (copies in a directory only root reads).
     FC_VARS="GITHUB_ENV GITHUB_PATH GITHUB_OUTPUT GITHUB_STATE GITHUB_STEP_SUMMARY"
     FC_SAVE="$(mktemp -d)"
+    fc_locked=""
     for v in $FC_VARS; do
         f="${!v:-}"
         [ -n "$f" ] && { [ -e "$f" ] || [ -L "$f" ]; } || continue
         [ -f "$f" ] && [ ! -L "$f" ] || die "$v $f is not a regular file"
         chmod go-w "$f"; cp "$f" "$FC_SAVE/$v"
+        fc_locked="$fc_locked $v=$(stat -c %a "$f")"
     done
+    log "file-command files locked for the build:${fc_locked:- none}"
     log "building $BASE_SHA as uid $BUILD_UID"
     # The build user gets exactly the variables below. The signing secrets go by environment only,
     # never as argv (an `env -i NAME=value` argv is readable in /proc by other local users): take
