@@ -197,7 +197,7 @@ test_action_names_the_error_of_a_failed_sync() {
   assert_eq "$(sed -n '/^Sync failed/{n;p;}' "$TUC_ROOT/action.out")" \
     "  Staging failed: $OTHER_HASH.0 was not copied whole (is /data full?)" "error line under Sync failed"
   assert_eq "$(sed -n '/^Sync failed/,$p' "$TUC_ROOT/action.out" | grep -v '^  ' | sed -n 2p)" \
-    "See /data/adb/trust-user-certs/logs/service.log" "log path after the errors"
+    "See $TUC_LOG" "log path after the errors"
 }
 
 # A certificate the sync could not put into the trust store is named under
@@ -295,6 +295,31 @@ test_action_lists_the_file_name_alone_without_a_cn_reader() {
     "the file name alone"
 }
 
+# The log path printed under "Sync failed" is the one the module writes to
+# (common.sh's LOG_FILE, here in the fake root), for a failed and for a
+# skipped sync.
+test_action_names_the_log_file_the_module_writes() {
+  action_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  user_cert other-ca.pem "$OTHER_HASH.0"
+  out=$(TUC_CP_FAIL_SRC="cacerts-added/$OTHER_HASH" run_mod action.sh)
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_eq "$(sed -n '/^Sync failed/,$p' "$TUC_ROOT/action.out" | grep '^See ')" "See $TUC_LOG" "failed sync: log path"
+
+  # A sync of this module holds the lock: its argv names the module dir.
+  tail -f /dev/null "$TUC_MOD/module.prop" >/dev/null 2>&1 &
+  owner=$!
+  mkdir -p "$TUC_DATA/locks/sync.lock"
+  echo "$owner" >"$TUC_DATA/locks/sync.lock/pid"
+  out=$(run_mod action.sh)
+  kill "$owner" 2>/dev/null
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_grep "^  Live sync skipped - another sync is still running$" "$TUC_ROOT/action.out" "precondition: skipped sync"
+  assert_eq "$(sed -n '/^Sync failed/,$p' "$TUC_ROOT/action.out" | grep '^See ')" "See $TUC_LOG" "skipped sync: log path"
+}
+
 # Only this sync's errors count (an older one sits before its separator), and
 # no more than the first three of them.
 test_action_prints_the_first_three_errors_of_this_sync() {
@@ -336,7 +361,7 @@ test_action_says_why_a_sync_was_skipped() {
   printf '%s\n' "$out" >"$TUC_ROOT/action.out"
   assert_eq "$rc" 1 "exit code"
   assert_eq "$(sed -n '/^Sync failed/,/^See /p' "$TUC_ROOT/action.out" | tr '\n' '|')" \
-    "Sync failed|  Live sync skipped - another sync is still running|See /data/adb/trust-user-certs/logs/service.log|" \
+    "Sync failed|  Live sync skipped - another sync is still running|See $TUC_LOG|" \
     "reason under Sync failed"
 }
 

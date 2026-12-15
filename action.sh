@@ -63,7 +63,13 @@ elif [ "$sy_busy" = 1 ]; then
   # sync's lines, as that sync held the lock all along.
   echo "Sync failed"
   echo "  Live sync skipped - another sync is still running"
-  echo "See /data/adb/trust-user-certs/logs/service.log"
+  # The log the module writes to: common.sh's LOG_FILE (a subshell as below).
+  (
+    set +f
+    unset IFS
+    . "$MODDIR/sh/common.sh"
+    printf '%s\n' "See $LOG_FILE"
+  )
 else
   echo "Sync failed"
   # The first errors this sync logged, without the timestamp: plain Magisk
@@ -81,8 +87,8 @@ else
       /^\[ERROR\] [^ ]* [^ ]* Live sync failed \(rc=[0-9]+\)$/ { done = 1; next }
       /^\[ERROR\] / { if (n < 3) { sub(/^\[ERROR\] [^ ]* [^ ]* /, ""); e[++n] = $0 } }
       END { for (i = 1; i <= n; i++) print "  " e[i] }' "$LOG_FILE" 2>/dev/null
+    printf '%s\n' "See $LOG_FILE"
   )
-  echo "See /data/adb/trust-user-certs/logs/service.log"
 fi
 case "$sy_watcher" in
   restarted) echo "Live Sync watcher restarted" ;;
