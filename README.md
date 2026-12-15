@@ -179,6 +179,7 @@ PIDs from a file are never trusted on their own: a process counts as the watcher
 ├── watcher.pid         - runtime only, cleared at boot
 ├── inotifyd.pid        - runtime only
 ├── watch.fifo          - inotifyd → watcher
+├── inotifyd.err        - runtime only, error output of inotifyd
 └── logs/
     └── service.log     - rotates at 256 KB
 
