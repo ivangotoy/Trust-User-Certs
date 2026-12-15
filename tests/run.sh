@@ -362,6 +362,61 @@ else
 fi
 
 
+# -- release update.json (module-ci.sh release): after publish the update.json commit reaches main also
+# when main moved between its fetch and its push (a push by someone else: made again on the new tip, that
+# commit kept), and a push whose reply was lost (applied, reported failed) adds no second commit. Real:
+# log/die and the statements from the update.json comment to the feed check, cut from
+# .forgejo/module-ci.sh; git_auth is plain git against a local bare repo, sleep a stub.
+if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 \
+  && command -v git >/dev/null 2>&1; then
+  UJW="$TUC_WORK"/release-uj; mkdir -p "$UJW/bin"
+  printf '#!/bin/sh\nexit 0\n' > "$UJW/bin/sleep"; chmod 755 "$UJW/bin/sleep"
+  {
+    echo 'set -euo pipefail'
+    echo 'UPDATE_JSON_PATH=.forgejo/update.json VERSION=v1-ci9 VC=21 ZIP_URL=https://forge.invalid/z.zip CHANGELOG_URL= SYNC_ROOT_PROP= ZIP=/dev/null'
+    sed -n '/^log() {/p; /^die() {/p' "$TUC_REPO/.forgejo/module-ci.sh"
+    # git_auth: on the first push, another clone pushes to main first (race), or the push is made
+    # and reported failed (lost)
+    echo 'git_auth() {'
+    echo '  if [ "$1" = push ] && [ ! -e "$UJW/pushed" ]; then : > "$UJW/pushed"'
+    echo '    case "$UJ_MODE" in'
+    echo '      race) (cd "$UJW/other" && git pull -q origin main && echo w >> w && git add w && git commit -qm worker && git push -q origin HEAD:refs/heads/main) || return 1 ;;'
+    echo '      lost) git "$@"; return 1 ;;'
+    echo '    esac'
+    echo '  fi'
+    echo '  git "$@"'
+    echo '}'
+    awk '/^# update.json \(and the fork-owned module.prop\) in main$/ { on = 1 } /^got=""$/ { exit } on' "$TUC_REPO/.forgejo/module-ci.sh"
+  } > "$UJW/uj.sh"
+  uj_case() {
+    rm -rf "$UJW/origin.git" "$UJW/seed" "$UJW/rel" "$UJW/other" "$UJW/pushed"
+    git init -q --bare "$UJW/origin.git" && git init -q "$UJW/seed" || return 1
+    (cd "$UJW/seed" && mkdir .forgejo && echo '{"versionCode": 20}' > .forgejo/update.json && git add -A \
+      && git commit -qm seed && git push -q "$UJW/origin.git" HEAD:refs/heads/main) || return 1
+    git clone -q -b main "$UJW/origin.git" "$UJW/rel" && git clone -q -b main "$UJW/origin.git" "$UJW/other" || return 1
+    (cd "$UJW/rel" && env PATH="$UJW/bin:$PATH" UJW="$UJW" UJ_MODE="$1" bash "$UJW/uj.sh") > "$UJW/out" 2>&1
+  }
+  uj_log() { git -C "$UJW/origin.git" log --format=%s main | tr '\n' '|'; }
+  uj_vc() { git -C "$UJW/origin.git" show main:.forgejo/update.json | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["versionCode"])'; }
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+  if ! grep -q 'git_auth push -q origin HEAD:refs/heads/main' "$UJW/uj.sh" || ! grep -q 'git commit -q -m "update.json: ' "$UJW/uj.sh"; then
+    ko "release update.json: the update.json statements not found in module-ci.sh"
+  else
+    uj_case race; _rc=$?
+    if [ "$_rc" = 0 ] && [ "$(uj_log)" = "update.json: v1-ci9 (versionCode 21)|worker|seed|" ] && [ "$(uj_vc)" = 21 ]; then
+      ok "release update.json: main moved before the push: the commit is made again on the new tip, the other commit kept"
+    else ko "release update.json: main moved (rc=$_rc): $(uj_log) $(tail -n 2 "$UJW/out" | tr '\n' ' ')"; fi
+    uj_case lost; _rc=$?
+    if [ "$_rc" = 0 ] && [ "$(uj_log)" = "update.json: v1-ci9 (versionCode 21)|seed|" ] && [ "$(uj_vc)" = 21 ]; then
+      ok "release update.json: a push applied but reported failed: no second commit, no failure"
+    else ko "release update.json: lost push reply (rc=$_rc): $(uj_log) $(tail -n 2 "$UJW/out" | tr '\n' ' ')"; fi
+  fi
+  unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+else
+  skip "release update.json (host-only: needs bash, python3 and git)"
+fi
+
+
 # release step: the Release step's own curl of module-ci.sh runs without any secret of the step in
 # its environment; module-ci.sh (bash) still gets them. Real: the step's run block, cut from the
 # workflow; stubbed: curl and bash, which record the secret names in their environment.
