@@ -303,7 +303,7 @@ Removing the module takes effect at the next reboot: the root manager removes it
 
 ## Tests
 
-`sh tests/run.sh` in the repository checks the module scripts (`sh -n`, and `mksh -n` / `toybox sh -n` when installed) and runs behaviour tests against stubbed device tools in a scratch directory. No device and no root are needed; nothing outside the scratch directory is touched. The `tests/` folder is not part of the module zip. The release build runs the same suite first and publishes nothing when it fails.
+`sh tests/run.sh` in the repository checks the module scripts (`sh -n`, and `mksh -n` / `toybox sh -n` when installed) and runs behaviour tests against stubbed device tools in a scratch directory; it also runs the release CI checks in `tests/release-ci.sh` (statements cut from `.forgejo/module-ci.sh` and the release workflow, run against stubs and local fixture repos). No device and no root are needed; nothing outside the scratch directory is touched. The `tests/` folder is not part of the module zip. The release build runs the same suite first and publishes nothing when it fails.
 
 ---
 
