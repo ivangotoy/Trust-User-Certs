@@ -334,7 +334,8 @@ fi
 
 # -- release update.json (module-ci.sh release): after publish the update.json commit reaches main also
 # when main moved between its fetch and its push (a push by someone else: made again on the new tip, that
-# commit kept), and a push whose reply was lost (applied, reported failed) adds no second commit. Real:
+# commit kept), a push whose reply was lost (applied, reported failed) adds no second commit, and a
+# failed fetch of main is tried again. Real:
 # log/die and the statements from the update.json comment to the feed check, cut from
 # .forgejo/module-ci.sh; git_auth is plain git against a local bare repo, sleep a stub.
 if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 \
@@ -346,8 +347,9 @@ if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1 && command -v python3
     echo 'UPDATE_JSON_PATH=.forgejo/update.json VERSION=v1-ci9 VC=21 ZIP_URL=https://forge.invalid/z.zip CHANGELOG_URL= SYNC_ROOT_PROP= ZIP=/dev/null'
     sed -n '/^log() {/p; /^die() {/p' "$TUC_REPO/.forgejo/module-ci.sh"
     # git_auth: on the first push, another clone pushes to main first (race), or the push is made
-    # and reported failed (lost)
+    # and reported failed (lost); the first fetch fails (fetchfail)
     echo 'git_auth() {'
+    echo '  if [ "$1" = fetch ] && [ "$UJ_MODE" = fetchfail ] && [ ! -e "$UJW/fetched" ]; then : > "$UJW/fetched"; return 1; fi'
     echo '  if [ "$1" = push ] && [ ! -e "$UJW/pushed" ]; then : > "$UJW/pushed"'
     echo '    case "$UJ_MODE" in'
     echo '      race) (cd "$UJW/other" && git pull -q origin main && echo w >> w && git add w && git commit -qm worker && git push -q origin HEAD:refs/heads/main) || return 1 ;;'
@@ -359,7 +361,7 @@ if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1 && command -v python3
     awk '/^# update.json \(and the fork-owned module.prop\) in main$/ { on = 1 } /^got=""$/ { exit } on' "$TUC_REPO/.forgejo/module-ci.sh"
   } > "$UJW/uj.sh"
   uj_case() {
-    rm -rf "$UJW/origin.git" "$UJW/seed" "$UJW/rel" "$UJW/other" "$UJW/pushed"
+    rm -rf "$UJW/origin.git" "$UJW/seed" "$UJW/rel" "$UJW/other" "$UJW/pushed" "$UJW/fetched"
     git init -q --bare "$UJW/origin.git" && git init -q "$UJW/seed" || return 1
     (cd "$UJW/seed" && mkdir .forgejo && echo '{"versionCode": 20}' > .forgejo/update.json && git add -A \
       && git commit -qm seed && git push -q "$UJW/origin.git" HEAD:refs/heads/main) || return 1
@@ -380,6 +382,10 @@ if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1 && command -v python3
     if [ "$_rc" = 0 ] && [ "$(uj_log)" = "update.json: v1-ci9 (versionCode 21)|seed|" ] && [ "$(uj_vc)" = 21 ]; then
       ok "release update.json: a push applied but reported failed: no second commit, no failure"
     else ko "release update.json: lost push reply (rc=$_rc): $(uj_log) $(tail -n 2 "$UJW/out" | tr '\n' ' ')"; fi
+    uj_case fetchfail; _rc=$?
+    if [ "$_rc" = 0 ] && [ "$(uj_log)" = "update.json: v1-ci9 (versionCode 21)|seed|" ] && [ "$(uj_vc)" = 21 ]; then
+      ok "release update.json: a failed fetch of main is tried again, the commit made once"
+    else ko "release update.json: failed fetch (rc=$_rc): $(uj_log) $(tail -n 2 "$UJW/out" | tr '\n' ' ')"; fi
   fi
   unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
 else

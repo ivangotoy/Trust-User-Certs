@@ -433,9 +433,12 @@ log "published $TAG"
 
 # update.json (and the fork-owned module.prop) in main
 # A run that lost the race for main, or whose push went through but was
-# reported failed, makes the commit again on the new tip of main.
+# reported failed, makes the commit again on the new tip of main. A failed fetch is tried again.
 for try in 1 2 3 4 5; do
-    git_auth fetch -q origin main
+    if ! git_auth fetch -q origin main; then
+        [ "$try" = 5 ] && die "fetch of main for update.json failed"
+        log "fetch of main failed, trying again"; sleep 5; continue
+    fi
     git checkout -q -B main FETCH_HEAD
     mkdir -p "$(dirname "$UPDATE_JSON_PATH")"
     python3 -I - "$UPDATE_JSON_PATH" "$VERSION" "$VC" "$ZIP_URL" "$CHANGELOG_URL" <<'PY'
