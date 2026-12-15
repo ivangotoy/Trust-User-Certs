@@ -136,7 +136,9 @@ for l in $(sh "$SVC" --sync 2>/dev/null); do
   esac
 done
 if [ "$sy_blocked" = 1 ]; then
-  echo "Sync skipped - the bootloop guard is active. Reset Fail Counter or Force Inject (WebUI or service.sh) lifts it."
+  # The command too: plain Magisk has no WebUI with Reset Fail Counter.
+  echo "Sync skipped - the bootloop guard is active. Reset Fail Counter or Force Inject (WebUI) lifts it, or as root:"
+  echo "  sh $MODDIR/service.sh --reset-fail"
 elif [ "$sy_rc" = 0 ]; then
   echo "Sync complete"
 else

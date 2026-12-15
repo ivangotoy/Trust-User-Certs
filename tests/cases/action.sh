@@ -40,6 +40,10 @@ test_action_does_not_inject_while_blocked() {
   assert_eq "$rc" 1 "exit code"
   assert_grep "^Status: BLOCKED" "$TUC_ROOT/action.out" "state"
   assert_grep "^Sync skipped - the bootloop guard is active" "$TUC_ROOT/action.out" "sync result"
+  # Plain Magisk has no WebUI: the line under it is the command that lifts
+  # the guard, as the blocked-boot log line names it.
+  assert_eq "$(sed -n '/^Sync skipped/{n;p;}' "$TUC_ROOT/action.out")" \
+    "  sh $(cd "$TUC_MOD" && pwd)/service.sh --reset-fail" "the command that lifts the guard"
   assert_eq "$(cat "$TUC_MOUNTS")" "" "nothing mounted"
   assert_file "$TUC_DATA/blocked" "the guard stays active"
 }
