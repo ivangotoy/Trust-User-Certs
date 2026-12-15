@@ -43,6 +43,7 @@
 - Releases no longer merge upstream changes on their own: a release stops when upstream has commits that are not in the fork yet, so only upstream code merged (and reviewed) in the fork is released.
 - Each release page links the changelog and lists the commits since the previous release.
 - Releases add a detached Ed25519 signature (`<zip>.sig`) next to the zip; `release-signing.pub` in the repository verifies it (README, Installation). A release without its signing key stops before anything is published.
+- The Action button no longer shows errors of a Live Sync pass that ran at the same moment as the errors of its failed sync. The log now writes the "Manual sync" line once the sync has its turn, and a failed sync, also one of the watcher, ends with the error line `Live sync failed (rc=N)` (a successful one still logs `Live sync finished (rc=0)`); the button prints only the errors between the two.
 
 ## v5.4
 

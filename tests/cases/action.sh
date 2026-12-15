@@ -151,10 +151,10 @@ test_action_prints_the_first_three_errors_of_this_sync() {
   run_mod service.sh
   user_cert other-ca.pem "$OTHER_HASH.0"
   printf '[ERROR] 2026-01-01 00:00:00 OLD\n' >>"$TUC_DATA/logs/service.log"
-  # The first check after the sync's separator logs four errors.
-  printf '%s\n' 'guard_blocked() {' '  case "$(tail -n 1 "$LOG_FILE" 2>/dev/null)" in' \
-    '    "=== "*" Manual sync ===") log_error E1; log_error E2; log_error E3; log_error E4 ;;' \
-    '  esac' '  return 1' '}' >"$TUC_ROOT/hooks.sh"
+  # The sync's first step after it took the lock logs four errors.
+  printf '%s\n' 'trust_store_dir() {' '  case "$(tail -n 1 "$LOG_FILE" 2>/dev/null)" in' \
+    '    *" Live sync started") log_error E1; log_error E2; log_error E3; log_error E4 ;;' \
+    '  esac' '  printf "%s" "$APEX_CONSCRYPT_DIR"' '}' >"$TUC_ROOT/hooks.sh"
   out=$(TUC_CP_FAIL_SRC="cacerts-added/$OTHER_HASH" run_mod action.sh)
   rc=$?
   printf '%s\n' "$out" >"$TUC_ROOT/action.out"
@@ -197,9 +197,10 @@ test_action_takes_no_skip_line_of_another_sync() {
   run_mod service.sh
   user_cert other-ca.pem "$OTHER_HASH.0"
   printf '[WARN] 2026-01-01 00:00:00 Live sync skipped - another sync is still running\n' >>"$TUC_DATA/logs/service.log"
-  printf '%s\n' 'guard_blocked() {' '  case "$(tail -n 1 "$LOG_FILE" 2>/dev/null)" in' \
-    '    "=== "*" Manual sync ===") log_warn "Live sync skipped - another sync is still running" ;;' \
-    '  esac' '  return 1' '}' >"$TUC_ROOT/hooks.sh"
+  # Logged while this sync holds the lock, as by a sync that gave up waiting.
+  printf '%s\n' 'trust_store_dir() {' '  case "$(tail -n 1 "$LOG_FILE" 2>/dev/null)" in' \
+    '    *" Live sync started") log_warn "Live sync skipped - another sync is still running" ;;' \
+    '  esac' '  printf "%s" "$APEX_CONSCRYPT_DIR"' '}' >"$TUC_ROOT/hooks.sh"
   out=$(TUC_CP_FAIL_SRC="cacerts-added/$OTHER_HASH" run_mod action.sh)
   rc=$?
   printf '%s\n' "$out" >"$TUC_ROOT/action.out"
@@ -208,6 +209,45 @@ test_action_takes_no_skip_line_of_another_sync() {
   assert_no_grep "Live sync skipped" "$TUC_ROOT/action.out" "no skip line as the reason"
   assert_eq "$(sed -n '/^Sync failed/{n;p;}' "$TUC_ROOT/action.out")" \
     "  Staging failed: $OTHER_HASH.0 was not copied whole (is /data full?)" "this sync's own error"
+}
+
+# A watcher sync that runs at the same moment logs its errors into the same
+# log: while this sync waits for the sync lock (before) or right after this
+# sync gave it up (after). Neither is printed as this sync's error, also at
+# log level 0, where no info line marks a sync.
+test_action_prints_no_error_of_another_sync() {
+  for when in before after; do
+    action_device 34
+    user_cert test-ca.pem "$TEST_HASH.0"
+    printf 'LIVE_SYNC=0\nLOG_LEVEL=0\n' >"$TUC_DATA/config"
+    run_mod post-fs-data.sh
+    run_mod service.sh
+    user_cert other-ca.pem "$OTHER_HASH.0"
+    cat >"$TUC_ROOT/hooks.sh" <<'HOOK'
+lock_acquire() {
+  [ "$1" = "$SYNC_LOCK" ] && [ "${TUC_FOREIGN:-}" = before ] &&
+    log_error "Staging failed: an error of the sync that held the lock meanwhile"
+  mkdir -p "$LOCK_DIR" 2>/dev/null
+  mkdir "$1" 2>/dev/null || return 1
+  echo "$$" >"$1/pid"
+  return 0
+}
+lock_release() {
+  rm -rf "$1" 2>/dev/null
+  [ "$1" = "$SYNC_LOCK" ] && [ "${TUC_FOREIGN:-}" = after ] &&
+    log_error "Staging failed: an error of the sync that took the lock next"
+  return 0
+}
+HOOK
+    out=$(TUC_FOREIGN=$when TUC_CP_FAIL_SRC="cacerts-added/$OTHER_HASH" run_mod action.sh)
+    rc=$?
+    printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+    assert_eq "$rc" 1 "$when: exit code"
+    assert_grep "an error of the sync that" "$TUC_LOG" "$when: precondition: the other sync's error is in the log"
+    assert_eq "$(sed -n '/^Sync failed/,/^See /p' "$TUC_ROOT/action.out" | sed '1d;$d' | tr '\n' '|')" \
+      "  Staging failed: $OTHER_HASH.0 was not copied whole (is /data full?)|  Sync skipped - the trust store is left as it is|" \
+      "$when: only this sync's errors under Sync failed"
+  done
 }
 
 # Every state line the Action button prints for --status (WORKING, PARTIAL

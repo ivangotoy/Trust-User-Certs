@@ -405,8 +405,8 @@ cmd_force_inject() {
 }
 
 cmd_sync() {
-  log_sep "Manual sync"
-  do_live_sync
+  # The separator comes once this sync has its turn (see do_live_sync).
+  do_live_sync "Manual sync"
   _rc=$?
   # Skipped on purpose, not failed: the WebUI says why.
   guard_blocked && echo "blocked=1"

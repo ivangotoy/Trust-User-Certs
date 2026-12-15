@@ -151,15 +151,19 @@ elif [ "$sy_busy" = 1 ]; then
   echo "See /data/adb/trust-user-certs/logs/service.log"
 else
   echo "Sync failed"
-  # The first errors this sync logged (after its own separator), without
-  # the timestamp: plain Magisk has no WebUI to open the log with. Same
-  # subshell as above for the two-word tool prefixes.
+  # The first errors this sync logged, without the timestamp: plain Magisk
+  # has no WebUI to open the log with. Only those between its separator and
+  # its "Live sync failed" line, both written while it held the sync lock: a
+  # watcher sync logs before or after them. Same subshell as above for the
+  # two-word tool prefixes.
   (
     set +f
     unset IFS
     . "$MODDIR/sh/common.sh"
     [ -n "$CMD_AWK" ] && [ -f "$LOG_FILE" ] && $CMD_AWK '
-      /^=== .* Manual sync ===$/ { n = 0; next }
+      /^=== .* Manual sync ===$/ { n = 0; done = 0; next }
+      done { next }
+      /^\[ERROR\] [^ ]* [^ ]* Live sync failed \(rc=[0-9]+\)$/ { done = 1; next }
       /^\[ERROR\] / { if (n < 3) { sub(/^\[ERROR\] [^ ]* [^ ]* /, ""); e[++n] = $0 } }
       END { for (i = 1; i <= n; i++) print "  " e[i] }' "$LOG_FILE" 2>/dev/null
   )

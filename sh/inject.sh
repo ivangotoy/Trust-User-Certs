@@ -908,18 +908,27 @@ sync_store() {
 # Nothing automatic (watcher, poll loop) and no Force Sync injects while the
 # bootloop guard is active: sync_store would escalate to inject_full.
 # DLS_BUSY=1 after a pass skipped because another sync held the lock.
+# do_live_sync [<title>] - with a title (a manual sync) the log separator
+# "=== <time> <title> ===" is written once this pass holds the sync lock, or
+# right before the line that says why it was skipped. A failed pass ends with
+# the error "Live sync failed (rc=N)" while it still holds the lock, so no
+# other sync can log between the two lines (action.sh prints the errors of a
+# failed manual sync from there).
 do_live_sync() {
   DLS_BUSY=0
   if guard_blocked; then
+    [ -n "${1:-}" ] && log_sep "$1"
     log_warn "Live sync skipped - the bootloop guard is active; Force Inject or service.sh --reset-fail lifts it"
     return 1
   fi
   if ! lock_acquire "$SYNC_LOCK" 20; then
+    [ -n "${1:-}" ] && log_sep "$1"
     log_warn "Live sync skipped - another sync is still running"
     DLS_BUSY=1
     return 1
   fi
 
+  [ -n "${1:-}" ] && log_sep "$1"
   log_info "Live sync started"
   sync_store
   _dls_rc=$?
@@ -930,8 +939,12 @@ do_live_sync() {
   esac
   write_stats "LIVESYNCS=$((_dls_n + 1))" "LAST_SYNC=$(date +%s)"
 
+  if [ "$_dls_rc" = 0 ]; then
+    log_info "Live sync finished (rc=0)"
+  else
+    log_error "Live sync failed (rc=$_dls_rc)"
+  fi
   lock_release "$SYNC_LOCK"
-  log_info "Live sync finished (rc=$_dls_rc)"
   unset _dls_n
   return $_dls_rc
 }
