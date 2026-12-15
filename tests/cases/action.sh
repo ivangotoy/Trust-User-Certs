@@ -143,6 +143,24 @@ test_action_names_a_user_cert_and_a_non_certificate() {
   assert_grep "^  user 12345678.0: Android looks it up as $TEST_HASH.0$" "$TUC_ROOT/action.out" "user-store line"
 }
 
+# Custom file names are free text and printed as they are: mksh and dash
+# expand a backslash in echo, where \c ends the output.
+test_action_prints_a_backslash_in_a_file_name() {
+  action_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  mkdir -p "$TUC_DATA/certs"
+  "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/test-ca.pem" "$TUC_DATA/certs/a\cb.pem"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/other-ca.pem" "$TUC_DATA/certs/m\cn.pem"
+  out=$(TUC_CP_FAIL_SRC='certs/m\cn' run_mod action.sh)
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_eq "$(sed -n '/^Wrong file name/,/^[^ W]/p' "$TUC_ROOT/action.out" | grep -v '^[^ W]' | sed -n 2p)" \
+    '  custom a\cb.pem: rename it to '"$TEST_HASH"'.0' "wrong-name line"
+  assert_eq "$(sed -n '/^Not in the trust store/,/^[^ N]/p' "$TUC_ROOT/action.out" | grep -v '^[^ N]' | sed -n 2p)" \
+    '  custom m\cn.pem' "missing-certificate line"
+}
+
 # Android 14+ stores a DER user cert as PEM. Under a rule added after the sync
 # (the guard keeps this press's sync from applying it) that copy still counts
 # in --status, here as a wrong file name, and the list names it the same way.

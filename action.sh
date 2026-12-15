@@ -50,7 +50,7 @@ done
 if [ "$sy_blocked" = 1 ]; then
   # The command too: plain Magisk has no WebUI with Reset Fail Counter.
   echo "Sync skipped - the bootloop guard is active. Reset Fail Counter or Force Inject (WebUI) lifts it, or as root:"
-  echo "  sh $MODDIR/service.sh --reset-fail"
+  printf '%s\n' "  sh $MODDIR/service.sh --reset-fail"
 elif [ "$sy_rc" = 0 ]; then
   echo "Sync complete"
 elif [ "$sy_busy" = 1 ]; then
@@ -160,11 +160,11 @@ else
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
         h=$(cert_name_hash "$f")
         if [ -z "$h" ]; then
-          echo "  $src ${f##*/}: is not named <subject_hash_old>.0"
+          printf '%s\n' "  $src ${f##*/}: is not named <subject_hash_old>.0"
         elif [ "$src" = custom ]; then
-          echo "  $src ${f##*/}: rename it to $h.0"
+          printf '%s\n' "  $src ${f##*/}: rename it to $h.0"
         else
-          echo "  $src ${f##*/}: Android looks it up as $h.0"
+          printf '%s\n' "  $src ${f##*/}: Android looks it up as $h.0"
         fi
       done
     )
@@ -184,7 +184,7 @@ else
         [ -f "$f" ] && [ ! -f "$store/${f##*/}" ] || continue
         cert_excluded "$f" && continue
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
-        echo "  $src ${f##*/}"
+        printf '%s\n' "  $src ${f##*/}"
       done
     )
   fi

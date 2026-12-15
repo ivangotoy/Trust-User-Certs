@@ -784,7 +784,7 @@ case "$1" in
     ;;
   '') boot_flow ;;
   *)
-    echo "unknown command: $1"
+    printf '%s\n' "unknown command: $1"
     usage
     echo "rc=1"
     exit 1

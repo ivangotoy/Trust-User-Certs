@@ -55,6 +55,9 @@
 - Android 14+: the merged certificate set is also bind mounted over `/system/etc/security/cacerts` (the same tmpfs as the APEX store, in the same namespaces), so apps whose own TLS library reads that path, such as Flutter apps, trust user and custom certificates too. A bind that fails there is logged as a warning; the APEX store alone decides whether the inject is verified. Android 13 and below are unchanged.
 - Android 14+: a user or custom certificate in DER form (as Android saves the ones installed in Settings) goes into the trust store as PEM, which the TLS library of Flutter apps needs. The PEM is checked by decoding it again; a conversion that does not match fails the sync, and the trust store is left as it is. Status, the certificate list and the exclusion rules count the PEM copy as the same certificate. Without a `base64` tool the DER file is stored as before.
 
+### Fork build after v5.5-ci29
+- The Action button prints certificate file names, and `service.sh` an unknown command, as they are. Before, under mksh (Android's shell) or dash a backslash in them was read as an escape: a custom certificate named `a\cb.pem` showed as `ab.pem` or `a`, and the line ran into the next one.
+
 ## v5.4
 
 **Module**

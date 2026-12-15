@@ -31,3 +31,11 @@ test_unknown_command_prints_the_usage() {
   assert_eq "$(printf '%s\n' "$out" | tail -n 1)" "rc=1" "last line"
   printf '%s\n' "$out" | grep -q '^  --status ' || fail "usage not printed"
 }
+
+# The command is printed as it was typed: mksh and dash expand a backslash in
+# echo, where \c ends the output.
+test_unknown_command_is_printed_as_typed() {
+  new_device 33
+  out=$(run_mod service.sh '--a\cb')
+  assert_eq "$(printf '%s\n' "$out" | head -n 1)" 'unknown command: --a\cb' "first line"
+}
