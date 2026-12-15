@@ -46,6 +46,9 @@
 - The Action button no longer shows errors of a Live Sync pass that ran at the same moment as the errors of its failed sync. The log now writes the "Manual sync" line once the sync has its turn, and a failed sync, also one of the watcher, ends with the error line `Live sync failed (rc=N)` (a successful one still logs `Live sync finished (rc=0)`); the button prints only the errors between the two.
 - The trust store's SELinux label and the owner of `cacerts-added` are read without `awk` on the PATH. Before, where only busybox had awk, the default label replaced the store's own one, and without `stat` a root-owned `cacerts-added` was not given back to system.
 
+### Fork build after v5.5-ci27
+- Release pipeline hardening (720107e): code that runs during the build step can no longer write the runner's `GITHUB_ENV` and `GITHUB_PATH` files, which the runner applies to the release step that holds the release token and the signing key. The build stops when one of them changed. The module's files are unchanged in this release.
+
 ## v5.4
 
 **Module**
