@@ -8,6 +8,7 @@
 #                                   Ed25519 signature <zip>.sig (key RELEASE_SIGN_KEY, checked with
 #                                   the public key committed at SIGN_PUB), draft -> upload zip and
 #                                   signature -> download back and verify -> publish -> commit update.json
+#                                   -> push mirror sync request
 # The release step runs this script and the config as fetched from the dispatched
 # commit, never the copies in the build workspace. A failure before publish
 # deletes the draft once the forge confirms it is still one (a lost reply to the
@@ -469,4 +470,9 @@ for i in 1 2 3 4 5; do
     [ "$got" = "$VC" ] && break; sleep 5
 done
 [ "$got" = "$VC" ] || die "$UPDATE_URL answers versionCode '$got', expected $VC"
+# the forge's push mirrors: the tag push and the update.json push can reach a mirror out of order, and it
+# rejects one (PushRejected) until its next sync. One sync request; the release is already live, so a
+# failed request only logs a warning
+api POST /push_mirrors-sync >/dev/null \
+    || log "warning: the push mirror sync request failed: sync the mirrors by hand (POST /push_mirrors-sync)"
 log "done: $UPDATE_URL -> $TAG"

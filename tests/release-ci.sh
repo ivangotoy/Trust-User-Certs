@@ -392,6 +392,49 @@ else
   skip "release update.json (host-only: needs bash, python3 and git)"
 fi
 
+# -- release mirror sync (module-ci.sh release): after the feed check the release asks the forge once to
+# sync the repository's push mirrors (the tag push and the update.json push can reach a mirror out of
+# order, which then rejects one); the release is already live, so a failed request only logs a warning.
+# Real: log/die/api and the statements after the feed check up to the "done" log line, cut from
+# .forgejo/module-ci.sh; stubbed: curl (fake forge at https://forge.invalid).
+if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1; then
+  MW="$TUC_WORK"/release-mirror; mkdir -p "$MW/bin"
+  {
+    echo 'set -euo pipefail'
+    echo 'API=https://forge.invalid/api/v1/repos/example/mod'
+    echo 'AUTH_DIR=$(mktemp -d) AUTH_H=$AUTH_DIR/header; : > "$AUTH_H"'
+    sed -n '/^log() {/p; /^die() {/p; /^api() {/,/^}/p' "$TUC_REPO/.forgejo/module-ci.sh"
+    awk '/^\[ "\$got" = "\$VC" \] \|\| die / { on = 1; next } /^log "done: / { exit } on' "$TUC_REPO/.forgejo/module-ci.sh"
+    echo 'echo "release finished"'
+  } > "$MW/m.sh"
+  # fake curl: logs "METHOD URL", exits $MIRROR_RC
+  cat > "$MW/bin/curl" <<EOF
+#!/bin/sh
+m=GET; p=; for a in "\$@"; do [ "\$p" = -X ] && m=\$a; p=\$a; u=\$a; done
+echo "\$m \$u" >> "$MW/calls"
+exit "\${MIRROR_RC:-0}"
+EOF
+  chmod 755 "$MW/bin/curl"
+  mw_run() { : > "$MW/calls"; env PATH="$MW/bin:$PATH" TMPDIR="$MW" MIRROR_RC="$1" bash "$MW/m.sh" > "$MW/err" 2>&1; }
+  _mw_post='POST https://forge.invalid/api/v1/repos/example/mod/push_mirrors-sync'
+  if ! grep -q '^\[ "\$got" = "\$VC" \] || die ' "$TUC_REPO/.forgejo/module-ci.sh" || ! grep -q '^log "done: ' "$TUC_REPO/.forgejo/module-ci.sh" \
+    || ! grep -q '^api() {' "$MW/m.sh"; then
+    ko "release mirror sync: the feed check, the done line or api() not found in module-ci.sh"
+  else
+    mw_run 0; _rc=$?
+    if [ "$_rc" = 0 ] && [ "$(cat "$MW/calls")" = "$_mw_post" ] && grep -q 'release finished' "$MW/err"; then
+      ok "release mirror sync: one sync request for the push mirrors after the feed check"
+    else ko "release mirror sync: request (rc=$_rc): $(tr '\n' ';' < "$MW/calls") $(tail -n 1 "$MW/err")"; fi
+    mw_run 22; _rc=$?
+    if [ "$_rc" = 0 ] && [ "$(cat "$MW/calls")" = "$_mw_post" ] && grep -q 'release finished' "$MW/err" \
+      && grep -q '^==> warning: the push mirror sync request failed' "$MW/err"; then
+      ok "release mirror sync: a failed sync request logs a warning, the release still ends with exit 0"
+    else ko "release mirror sync: failed request (rc=$_rc): $(tr '\n' ';' < "$MW/calls") $(tail -n 1 "$MW/err")"; fi
+  fi
+else
+  skip "release mirror sync (host-only: needs bash)"
+fi
+
 
 # release step: the Release step's own curl of module-ci.sh runs without any secret of the step in
 # its environment; module-ci.sh (bash) still gets them. Real: the step's run block, cut from the
