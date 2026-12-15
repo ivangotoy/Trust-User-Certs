@@ -4,7 +4,8 @@
 # action.sh - the root manager's Action button (Magisk v28+, KernelSU,
 # APatch): runs one Live Sync pass, then prints the module status it left
 # (naming every certificate with a wrong file name and the name it needs, and
-# every one that is not in the trust store). It never runs Force Inject, so
+# every one that is not in the trust store or that an exclusion rule keeps
+# out). It never runs Force Inject, so
 # it cannot lift the bootloop guard. A failed sync also prints the first
 # errors it logged, or that another sync was running.
 # Exit code: the sync's.
@@ -155,7 +156,7 @@ else
       echo "Wrong file name (Android ignores these files):"
       for f in "$CUSTOM_CERT_DIR"/* "$USER_CERT_DIR"/*; do
         [ -f "$f" ] && [ -f "$store/${f##*/}" ] || continue
-        cert_same "$f" "$store/${f##*/}" || ! cert_excluded "$f" || continue
+        cert_is_excluded "$f" "$store" && continue
         cert_name_ok "$f" && continue
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
         h=$(cert_name_hash "$f")
@@ -182,7 +183,24 @@ else
       echo "Not in the trust store (apps do not trust these yet):"
       for f in "$CUSTOM_CERT_DIR"/* "$USER_CERT_DIR"/*; do
         [ -f "$f" ] && [ ! -f "$store/${f##*/}" ] || continue
-        cert_excluded "$f" && continue
+        cert_is_excluded "$f" "$store" && continue
+        if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
+        printf '%s\n' "  $src ${f##*/}"
+      done
+    )
+  fi
+  if [ $((st_excl + st_cexcl)) -gt 0 ]; then
+    # Counted as in --status (cert_is_excluded). Same subshell as above.
+    (
+      set +f
+      unset IFS
+      . "$MODDIR/sh/common.sh"
+      . "$MODDIR/sh/inject.sh"
+      store=$(trust_store_dir)
+      echo "Excluded by rule (kept out of the trust store):"
+      for f in "$CUSTOM_CERT_DIR"/* "$USER_CERT_DIR"/*; do
+        [ -f "$f" ] || continue
+        cert_is_excluded "$f" "$store" || continue
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
         printf '%s\n' "  $src ${f##*/}"
       done

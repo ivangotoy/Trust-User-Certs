@@ -510,16 +510,6 @@ cmd_config() {
   return 0
 }
 
-# cert_is_excluded <file> <store> - dropped by a rule: not in the store (or
-# the store holds another certificate under its name, such as the stock one
-# it shadowed; its PEM form is the same certificate) and matched by the rules
-# themselves. The stage is not read: a
-# sync may be rebuilding it, and it is older than a certificate added since
-# the last sync.
-cert_is_excluded() {
-  { [ ! -f "$2/${1##*/}" ] || ! cert_same "$1" "$2/${1##*/}"; } && cert_excluded "$1"
-}
-
 cmd_status() {
   _store=$(trust_store_dir)
 

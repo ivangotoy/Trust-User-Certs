@@ -287,6 +287,16 @@ cert_excluded() {
   rule_subject_match "$1" >/dev/null
 }
 
+# cert_is_excluded <file> <store> - dropped by a rule: not in the store (or
+# the store holds another certificate under its name, such as the stock one
+# it shadowed; its PEM form is the same certificate) and matched by the rules
+# themselves. The stage is not read: a sync may be rebuilding it, and it is
+# older than a certificate added since the last sync. --status, --certs and
+# the Action button count with this.
+cert_is_excluded() {
+  { [ ! -f "$2/${1##*/}" ] || ! cert_same "$1" "$2/${1##*/}"; } && cert_excluded "$1"
+}
+
 # ── Custom certs ──────────────────────────────────────────────────────────────
 # Copied into the stage ONLY. The pre-v3 code also wrote them into
 # $USER_CERT_DIR, which re-triggered the inotify watcher on every inject.

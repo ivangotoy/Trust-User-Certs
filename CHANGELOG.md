@@ -58,6 +58,9 @@
 ### Fork build after v5.5-ci29
 - The Action button prints certificate file names, and `service.sh` an unknown command, as they are. Before, under mksh (Android's shell) or dash a backslash in them was read as an escape: a custom certificate named `a\cb.pem` showed as `ab.pem` or `a`, and the line ran into the next one.
 
+### Fork build after v5.5-ci30
+- The Action button lists each user or custom certificate an exclusion rule keeps out of the trust store, under "Excluded by rule". Before, it gave only the count. It counts them the way `service.sh --status` does.
+
 ## v5.4
 
 **Module**

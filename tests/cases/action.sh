@@ -237,6 +237,27 @@ test_action_names_a_missing_custom_cert_but_no_excluded_one() {
     "only the missing custom certificate is named"
 }
 
+# Each certificate an exclusion rule keeps out is named, user and custom, by
+# hash and by subject rule: the names are the ones --status counts.
+test_action_names_each_cert_excluded_by_rule() {
+  action_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  user_cert other-ca.pem "$OTHER_HASH.0"
+  mkdir -p "$TUC_DATA/certs"
+  "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/test-ca.pem" "$TUC_DATA/certs/deadbeef.0"
+  printf 'deadbeef\n' >"$TUC_DATA/exclude_hashes"
+  printf 'TUC Other CA\n' >"$TUC_DATA/exclude_subjects"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  out=$(run_mod action.sh)
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_grep "^User certificates: 1/1 trusted, 1 excluded by rule$" "$TUC_ROOT/action.out" "user line"
+  assert_grep "^Custom certificates: 0/0 trusted, 1 excluded by rule$" "$TUC_ROOT/action.out" "custom line"
+  assert_eq "$(sed -n '/^Excluded by rule/,/^[^ E]/p' "$TUC_ROOT/action.out" | grep -v '^[^ E]' | tr '\n' '|')" \
+    "Excluded by rule (kept out of the trust store):|  custom deadbeef.0|  user $OTHER_HASH.0|" \
+    "the excluded certificates are named"
+}
+
 # Only this sync's errors count (an older one sits before its separator), and
 # no more than the first three of them.
 test_action_prints_the_first_three_errors_of_this_sync() {

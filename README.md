@@ -24,7 +24,7 @@ Install and remove certificates the normal way in Android Settings; with Live Sy
 - **Removal propagates** - deleting a certificate removes it from the system store on the next sync, because the set is rebuilt from a pristine snapshot of the OS store
 - **Custom certificates** - a root-only drop-in directory, watched by Live Sync
 - **Web UI** - status, certificate list, Live Sync toggle, log level, actions, a filterable log and a built-in **help page**
-- **Action button** - in the root manager's module list (Magisk v28+, KernelSU, APatch): runs one sync (a failed one prints the first errors it logged, or that another sync was still running; while the bootloop guard is active it prints the `service.sh --reset-fail` command that lifts it), then shows the status that sync left (naming each certificate with a wrong file name and the name it needs, and each one that is not in the trust store), also where there is no WebUI
+- **Action button** - in the root manager's module list (Magisk v28+, KernelSU, APatch): runs one sync (a failed one prints the first errors it logged, or that another sync was still running; while the bootloop guard is active it prints the `service.sh --reset-fail` command that lifts it), then shows the status that sync left (naming each certificate with a wrong file name and the name it needs, each one that is not in the trust store, and each one an exclusion rule keeps out), also where there is no WebUI
 - **Bootloop protection** - the fail counter is cleared only after `sys.boot_completed`, so it reflects an actual survived boot
 - **Configurable exclusion rules** - by subject hash or by a substring of the certificate body (ships with an AdGuard rule)
 - **No unchecked dependencies** - `nsenter`, `setsid`, `nohup`, `pgrep`, `pkill`, `stat`, `base64`, `mkfifo`, `od`, `awk` and `md5sum` are resolved at runtime with a busybox fallback and, where possible, a pure-shell implementation
@@ -224,7 +224,7 @@ Certificates matched by a rule are kept out of the system store.
 - `exclude_hashes` - one subject hash per line (the part before `.0`: eight lowercase hex digits; other lines are ignored)
 - `exclude_subjects` - one pattern per line (a grep basic regular expression, so plain text matches as a substring; escape `.`, `*`, `[` and `\` to match them literally), matched against the certificate body (a PEM file is decoded first); only user and custom certificates are scanned
 
-Lines starting with `#` are ignored. Both files ship with a rule for AdGuard's personal intermediate CA, which conflicts when present in the system store. A certificate that is not in the store (or whose file name the store holds with other content, such as the stock certificate it replaced) and matches a current rule is labelled *excluded by rule* and does not count as a failure; one added since the last sync shows as not trusted until it is synced.
+Lines starting with `#` are ignored. Both files ship with a rule for AdGuard's personal intermediate CA, which conflicts when present in the system store. A certificate that is not in the store (or whose file name the store holds with other content, such as the stock certificate it replaced) and matches a current rule is labelled *excluded by rule* (the Action button lists these under "Excluded by rule") and does not count as a failure; one added since the last sync shows as not trusted until it is synced.
 
 ---
 
