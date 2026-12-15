@@ -33,6 +33,7 @@
 ### Fork build (Forgejo)
 - The boot log at log level 2 also names awk, md5sum and od, which the certificate name checks and the fast store fill need.
 - The Action button prints the first errors a failed sync logged, so the cause shows without the WebUI; the log path follows.
+- A sync skipped because another one was still running shows that reason under "Sync failed" on the Action button; `service.sh --sync` reports such a skip as `busy=1`. Before, the Action button gave no reason.
 - While the bootloop guard is active, the Action button prints the command that lifts it (`sh /data/adb/modules/trust-user-certs/service.sh --reset-fail`), since plain Magisk has no WebUI with Reset Fail Counter.
 - A custom certificate whose file name holds a space no longer makes every sync fail. The faster store fill of v5.5 split such a name in two, so the sync stopped before its deletion pass and a user certificate removed in Android settings stayed in the trust store.
 - The size check after each copy falls back to checking file by file when awk fails or `wc` cannot read a certificate. Before, a user certificate that could not be read was left out of the new set without an error, so the sync removed it from the trust store, and a cut copy passed the check when awk failed.

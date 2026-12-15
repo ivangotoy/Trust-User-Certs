@@ -163,6 +163,53 @@ test_action_prints_the_first_three_errors_of_this_sync() {
     "  E1   E2   E3 " "error lines under Sync failed"
 }
 
+# A sync skipped because another one holds the sync lock says so under
+# "Sync failed". The reason comes from this sync's own answer, not from the
+# log: an older skip line in the log is not this sync's.
+test_action_says_why_a_sync_was_skipped() {
+  action_device 33
+  user_cert test-ca.pem "$TEST_HASH.0"
+  printf 'LIVE_SYNC=0\nLOG_LEVEL=1\n' >"$TUC_DATA/config"
+  run_mod post-fs-data.sh
+  printf '[WARN] 2026-01-01 00:00:00 Live sync skipped - another sync is still running\n' >>"$TUC_DATA/logs/service.log"
+  # A sync of this module holds the lock: its argv names the module dir.
+  tail -f /dev/null "$TUC_MOD/module.prop" >/dev/null 2>&1 &
+  owner=$!
+  mkdir -p "$TUC_DATA/locks/sync.lock"
+  echo "$owner" >"$TUC_DATA/locks/sync.lock/pid"
+  out=$(run_mod action.sh)
+  rc=$?
+  kill "$owner" 2>/dev/null
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_eq "$rc" 1 "exit code"
+  assert_eq "$(sed -n '/^Sync failed/,/^See /p' "$TUC_ROOT/action.out" | tr '\n' '|')" \
+    "Sync failed|  Live sync skipped - another sync is still running|See /data/adb/trust-user-certs/logs/service.log|" \
+    "reason under Sync failed"
+}
+
+# A sync that failed on its own is not given a skip line as its reason: not an
+# old one, and not one a concurrent sync logged after this sync started.
+test_action_takes_no_skip_line_of_another_sync() {
+  action_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  printf 'LIVE_SYNC=0\nLOG_LEVEL=1\n' >"$TUC_DATA/config"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  user_cert other-ca.pem "$OTHER_HASH.0"
+  printf '[WARN] 2026-01-01 00:00:00 Live sync skipped - another sync is still running\n' >>"$TUC_DATA/logs/service.log"
+  printf '%s\n' 'guard_blocked() {' '  case "$(tail -n 1 "$LOG_FILE" 2>/dev/null)" in' \
+    '    "=== "*" Manual sync ===") log_warn "Live sync skipped - another sync is still running" ;;' \
+    '  esac' '  return 1' '}' >"$TUC_ROOT/hooks.sh"
+  out=$(TUC_CP_FAIL_SRC="cacerts-added/$OTHER_HASH" run_mod action.sh)
+  rc=$?
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_eq "$rc" 1 "exit code"
+  assert_eq "$(grep -c "Live sync skipped" "$TUC_LOG")" 2 "the old skip line and a concurrent one after the separator"
+  assert_no_grep "Live sync skipped" "$TUC_ROOT/action.out" "no skip line as the reason"
+  assert_eq "$(sed -n '/^Sync failed/{n;p;}' "$TUC_ROOT/action.out")" \
+    "  Staging failed: $OTHER_HASH.0 was not copied whole (is /data full?)" "this sync's own error"
+}
+
 # Every state line the Action button prints for --status (WORKING, PARTIAL
 # and BLOCKED are above): NOT WORKING, READY, rule exclusions, a running
 # watcher and a --status that does not answer.

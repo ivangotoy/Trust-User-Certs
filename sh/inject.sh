@@ -907,13 +907,16 @@ sync_store() {
 # Live sync - sync_store plus counters, serialised against the watcher.
 # Nothing automatic (watcher, poll loop) and no Force Sync injects while the
 # bootloop guard is active: sync_store would escalate to inject_full.
+# DLS_BUSY=1 after a pass skipped because another sync held the lock.
 do_live_sync() {
+  DLS_BUSY=0
   if guard_blocked; then
     log_warn "Live sync skipped - the bootloop guard is active; Force Inject or service.sh --reset-fail lifts it"
     return 1
   fi
   if ! lock_acquire "$SYNC_LOCK" 20; then
     log_warn "Live sync skipped - another sync is still running"
+    DLS_BUSY=1
     return 1
   fi
 

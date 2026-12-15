@@ -5,7 +5,8 @@
 # APatch): prints the module status (naming every certificate with a wrong
 # file name and the name it needs), then runs one Live Sync pass. It never
 # runs Force Inject, so it cannot lift the bootloop guard. A failed sync
-# also prints the first errors it logged. Exit code: the sync's.
+# also prints the first errors it logged, or that another sync was running.
+# Exit code: the sync's.
 
 MODDIR="${0%/*}"
 case "$MODDIR" in
@@ -126,12 +127,13 @@ fi
 
 echo ""
 echo "Syncing..."
-sy_rc="" sy_blocked=0 sy_watcher=""
+sy_rc="" sy_blocked=0 sy_busy=0 sy_watcher=""
 for l in $(sh "$SVC" --sync 2>/dev/null); do
   k=${l%%=*} v=${l#*=}
   case "$k" in
     rc) sy_rc=$v ;;
     blocked) sy_blocked=$v ;;
+    busy) sy_busy=$v ;;
     watcher) sy_watcher=$v ;;
   esac
 done
@@ -141,6 +143,12 @@ if [ "$sy_blocked" = 1 ]; then
   echo "  sh $MODDIR/service.sh --reset-fail"
 elif [ "$sy_rc" = 0 ]; then
   echo "Sync complete"
+elif [ "$sy_busy" = 1 ]; then
+  # From the sync's own answer: the log after its separator can hold another
+  # sync's lines, as that sync held the lock all along.
+  echo "Sync failed"
+  echo "  Live sync skipped - another sync is still running"
+  echo "See /data/adb/trust-user-certs/logs/service.log"
 else
   echo "Sync failed"
   # The first errors this sync logged (after its own separator), without

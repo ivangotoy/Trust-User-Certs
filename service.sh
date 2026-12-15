@@ -410,6 +410,9 @@ cmd_sync() {
   _rc=$?
   # Skipped on purpose, not failed: the WebUI says why.
   guard_blocked && echo "blocked=1"
+  # Skipped for another sync that held the lock: the Action button says so.
+  # Not read from the log, where a concurrent sync's skip line can also stand.
+  [ "$DLS_BUSY" = 1 ] && echo "busy=1"
 
   # Live Sync is meant to be on but the watcher is gone - most likely it was
   # started from the WebUI and died with the manager app. Bring it back.
