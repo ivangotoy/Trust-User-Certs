@@ -332,6 +332,115 @@ else
 fi
 
 
+# -- release publish checks (module-ci.sh release): a release stops when a release or tag of its name
+# already exists (or the check cannot tell), when the published tag points at another commit, when the
+# zip or its .sig downloaded anonymously is not the one built and signed, or when the update.json feed
+# still answers an older versionCode. Real: log/die/sha/jget/api/http_code and each check block, cut
+# alone from .forgejo/module-ci.sh by its own first and last lines; stubbed: curl (fake forge at
+# https://forge.invalid) and sleep; a throwaway Ed25519 key signs the fixture zip.
+if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 \
+  && command -v openssl >/dev/null 2>&1 && openssl genpkey -algorithm ed25519 -out "$TUC_WORK/publish-probe.pem" >/dev/null 2>&1; then
+  PW="$TUC_WORK"/release-publish; rm -rf "$PW"; mkdir -p "$PW/bin" "$PW/rel"
+  _pw_m="$TUC_REPO/.forgejo/module-ci.sh"
+  # pw_cut <name> <sed program>: the shared statements, the check block, then a closing line
+  pw_cut() {
+    {
+      echo 'set -euo pipefail'
+      echo 'API=https://forge.invalid/api/v1/repos/example/mod TAG=v1-ci9 SRC_SHA=0123456789abcdef0123456789abcdef01234567 VC=21'
+      echo 'REL=$1 ZIP_SHA=$2 ZIP_URL=https://forge.invalid/example/mod/releases/download/v1-ci9/Mod-v1-ci9.zip'
+      echo 'UPDATE_URL=https://forge.invalid/example/mod/raw/branch/main/.forgejo/update.json'
+      echo 'AUTH_DIR=$(mktemp -d) AUTH_H=$AUTH_DIR/header; : > "$AUTH_H"'
+      sed -n '/^log() {/p; /^die() {/p; /^sha() {/p; /^jget() {/,/^print(d)/p; /^api() {/,/^}/p; /^http_code() {/p' "$_pw_m"
+      sed -n "$2" "$_pw_m"
+      echo 'echo "check passed"'
+    } > "$PW/$1.sh"
+  }
+  pw_cut exists '/^\[ "\$(http_code "\/releases\/tags\/\$TAG")" = 404 \]/,/^\[ "\$(http_code "\/tags\/\$TAG")" = 404 \]/p'
+  pw_cut tag '/^TAG_SHA="\$(api GET "\/tags\/\$TAG" | jget commit.sha)"$/,/^\[ "\$TAG_SHA" = "\$SRC_SHA" \]/p'
+  pw_cut zip '/^for i in 1 2 3 4 5; do curl -fsSL .* -o "\$REL\/anon.zip" "\$ZIP_URL"/,/^\[ "\$(sha "\$REL\/anon.zip")" = "\$ZIP_SHA" \]/p'
+  pw_cut sig '/^for i in 1 2 3 4 5; do curl -fsSL .* -o "\$REL\/anon.sig" "\$ZIP_URL.sig"/,/^log "published \$TAG"$/p'
+  pw_cut feed '/^got=""$/,/^\[ "\$got" = "\$VC" \]/p'
+  # fake curl: a -w request (http_code) prints $PW_REL_CODE or $PW_TAG_CODE; the tag answers $PW_TAG_SHA;
+  # a download (-o) of the zip or the .sig writes $PW_ANON_ZIP or $PW_ANON_SIG; the feed answers
+  # $PW_FEED_VC; every call is logged as "METHOD URL"
+  cat > "$PW/bin/curl" <<'EOF'
+#!/bin/sh
+m=GET; p=; o=; w=; for a in "$@"; do [ "$p" = -X ] && m=$a; [ "$p" = -o ] && o=$a; [ "$p" = -w ] && w=1; p=$a; u=$a; done
+echo "$m $u" >> "$PW_CALLS"
+if [ -n "$w" ]; then
+  case "$u" in */releases/tags/*) printf '%s' "$PW_REL_CODE" ;; */tags/*) printf '%s' "$PW_TAG_CODE" ;; esac
+  exit 0
+fi
+case "$u" in
+  */api/v1/repos/example/mod/tags/v1-ci9) printf '{"commit": {"sha": "%s"}}' "$PW_TAG_SHA" ;;
+  *.zip.sig) cat "$PW_ANON_SIG" > "$o" ;;
+  *.zip) cat "$PW_ANON_ZIP" > "$o" ;;
+  */update.json) printf '{"versionCode": %s}' "$PW_FEED_VC" ;;
+  *) echo "stub: unexpected $m $u" >&2; exit 22 ;;
+esac
+EOF
+  printf '#!/bin/sh\nexit 0\n' > "$PW/bin/sleep"
+  chmod 755 "$PW/bin/curl" "$PW/bin/sleep"
+  head -c 4096 /dev/urandom > "$PW/good.zip"; head -c 4096 /dev/urandom > "$PW/other.zip"
+  _pw_sha=$(sha256sum "$PW/good.zip" | cut -d' ' -f1)
+  openssl genpkey -algorithm ed25519 -out "$PW/key.pem" >/dev/null 2>&1 \
+    && openssl pkey -in "$PW/key.pem" -pubout -out "$PW/rel/sign.pub" \
+    && openssl pkeyutl -sign -rawin -inkey "$PW/key.pem" -in "$PW/good.zip" -out "$PW/good.sig" \
+    && openssl pkeyutl -sign -rawin -inkey "$PW/key.pem" -in "$PW/other.zip" -out "$PW/other.sig"
+  _pw_keys=$?
+  # pw_case <label> <cut> <pass | the die message> [NAME=value ...]: the cut runs with a good release's
+  # answers, the given ones replacing them
+  pw_case() {
+    _pl=$1 _ps=$2 _pw=$3; shift 3
+    : > "$PW/calls"; cat "$PW/good.zip" > "$PW/rel/anon.zip"
+    env PATH="$PW/bin:$PATH" TMPDIR="$PW" PW_CALLS="$PW/calls" PW_REL_CODE=404 PW_TAG_CODE=404 \
+      PW_TAG_SHA=0123456789abcdef0123456789abcdef01234567 PW_ANON_ZIP="$PW/good.zip" PW_ANON_SIG="$PW/good.sig" PW_FEED_VC=21 \
+      "$@" bash "$PW/$_ps.sh" "$PW/rel" "$_pw_sha" > "$PW/err" 2>&1
+    _prc=$?
+    if [ "$_pw" = pass ]; then
+      if [ "$_prc" = 0 ] && grep -q '^check passed$' "$PW/err"; then ok "release publish checks: $_pl"
+      else ko "release publish checks: $_pl (rc=$_prc): $(tr '\n' ';' < "$PW/calls") $(tail -n 2 "$PW/err" | tr '\n' ' ')"; fi
+    elif [ "$_prc" != 0 ] && grep -q -F -x -- "ERROR: $_pw" "$PW/err" && ! grep -q '^check passed$' "$PW/err"; then
+      ok "release publish checks: $_pl"
+    else ko "release publish checks: $_pl (rc=$_prc, want ERROR: $_pw): $(tail -n 2 "$PW/err" | tr '\n' ' ')"; fi
+  }
+  # each cut must hold its first and last line and nothing of the steps after the publish
+  _pw_bad=""
+  for _pc in "exists|\"/releases/tags/\$TAG\")\" = 404 ]|\"/tags/\$TAG\")\" = 404 ]" \
+    "tag|TAG_SHA=\"\$(api GET|[ \"\$TAG_SHA\" = \"\$SRC_SHA\" ]" \
+    "zip|-o \"\$REL/anon.zip\"|[ \"\$(sha \"\$REL/anon.zip\")\" = \"\$ZIP_SHA\" ]" \
+    "sig|-o \"\$REL/anon.sig\"|log \"published \$TAG\"" \
+    "feed|got=\"\"|[ \"\$got\" = \"\$VC\" ]"; do
+    _pn=${_pc%%"|"*}; _pr=${_pc#*"|"}; _pa=${_pr%%"|"*}; _pb=${_pr#*"|"}
+    if ! grep -q -F -- "$_pa" "$PW/$_pn.sh" || ! grep -q -F -- "$_pb" "$PW/$_pn.sh" \
+      || grep -q -e 'git_auth' -e 'push_mirrors-sync' -e '^log "done' "$PW/$_pn.sh"; then _pw_bad="$_pw_bad $_pn"; fi
+  done
+  if [ -n "$_pw_bad" ] || ! grep -q '^http_code() {' "$PW/exists.sh" || ! grep -q '^sha() {' "$PW/zip.sh"; then
+    ko "release publish checks: check blocks not found in module-ci.sh:$_pw_bad"
+  elif [ "$_pw_keys" != 0 ]; then
+    ko "release publish checks: throwaway signing key or signatures could not be made"
+  else
+    _pw_url=https://forge.invalid/example/mod/releases/download/v1-ci9/Mod-v1-ci9.zip
+    _pw_feed=https://forge.invalid/example/mod/raw/branch/main/.forgejo/update.json
+    pw_case "no release and no tag of the name: the release goes on" exists pass
+    pw_case "a release of the name exists: stops the release" exists "release v1-ci9 exists (or the check failed)" PW_REL_CODE=200
+    pw_case "the release check gets no answer it knows: stops the release" exists "release v1-ci9 exists (or the check failed)" PW_REL_CODE=500
+    pw_case "a tag of the name exists: stops the release" exists "tag v1-ci9 exists (or the check failed)" PW_TAG_CODE=200
+    pw_case "the published tag is at the built commit: the release goes on" tag pass
+    pw_case "the published tag points at another commit: stops the release" tag \
+      "published tag v1-ci9 points at fedcba9876543210fedcba9876543210fedcba98, expected 0123456789abcdef0123456789abcdef01234567" \
+      PW_TAG_SHA=fedcba9876543210fedcba9876543210fedcba98
+    pw_case "the anonymous zip download is the built zip: the release goes on" zip pass
+    pw_case "the anonymous zip download differs: stops the release" zip "anonymous download of $_pw_url differs" PW_ANON_ZIP="$PW/other.zip"
+    pw_case "the anonymous .sig download verifies: the release goes on" sig pass
+    pw_case "the anonymous .sig download does not verify: stops the release" sig "anonymous download of $_pw_url.sig does not verify" PW_ANON_SIG="$PW/other.sig"
+    pw_case "the feed answers the new versionCode: the release goes on" feed pass
+    pw_case "the feed still answers an older versionCode: stops the release" feed "$_pw_feed answers versionCode '20', expected 21" PW_FEED_VC=20
+  fi
+else
+  skip "release publish checks (host-only: needs bash, python3 and an openssl with Ed25519)"
+fi
+
 # -- release update.json (module-ci.sh release): after publish the update.json commit reaches main also
 # when main moved between its fetch and its push (a push by someone else: made again on the new tip, that
 # commit kept), a push whose reply was lost (applied, reported failed) adds no second commit, and a
