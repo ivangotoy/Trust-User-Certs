@@ -230,7 +230,32 @@ EOF
     vc_case "no update.json, no releases" none "$VW/empty.json" VC=7
     vc_case "versionCode in update.json is not a number" str "$VW/low.json" none
     vc_case "update.json is not JSON" bad "$VW/low.json" none
+    # the body's lines this script writes are above its first empty line: a versionCode line in the
+    # changelog text below it (LF or CRLF), or in a hand-made release's text, is not a release's
+    vc_list notes '[{"id": 4, "draft": false, "body": "Built.\nversionCode 12\nsha256 x\n\n### Fork fixes after v1-ci1\nversionCode 900"}, {"id": 5, "draft": false, "body": "hand-made release\r\n\r\nversionCode 950"}]'
+    vc_case "a versionCode line in a body's changelog text (after its first blank line) not counted" same "$VW/notes.json" VC=13
     vc_case "release list unreadable" same fail none
+    # module-ci.sh notes() and the body lines after it, cut from the script and run in a release clone
+    # whose update.json names the last release 1.0-ci4: the changelog section headed "... after 1.0-ci4"
+    # as written (backticks, $, quotes, a versionCode line) after a blank line, not the older section or
+    # what follows "---"; with no such section the body stays as it was
+    NTD="$VW/notes"
+    rm -rf "$NTD"; mkdir -p "$NTD"; git init -q "$NTD"
+    printf '%s\n' '{"version": "1.0-ci4", "versionCode": 5}' > "$NTD/u.json"
+    printf '%s\n' '# Changelog' '' '### Fork fixes after 1.0-ci3' '' '* an older fix' '' '### Fork fixes after 1.0-ci4' '' \
+        '* a `ctl.sh` fix for $HOME "quoted"' 'versionCode 9999' '' '---' '' '## 0.9' '' '* upstream text' > "$NTD/CL.md"
+    (cd "$NTD" && git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm c)
+    nt_prog='/^notes() {/,/^\[ -z "$NOTES" \] || BODY=/p'
+    nt_run() { (cd "$NTD" && CHANGELOG_PATH=CL.md UPDATE_JSON_PATH=u.json SRC_SHA="$(git rev-parse HEAD)" BODY="$(printf 'Built by module-release #1.\nversionCode 6')" \
+        bash -c 'set -euo pipefail; eval "$(sed -n "$2" "$1")"; printf "%s" "$BODY"' _ "$TUC_REPO/.forgejo/module-ci.sh" "$nt_prog" 2>&1); }
+    nt_got=$(nt_run)
+    nt_want=$(printf '%s\n' 'Built by module-release #1.' 'versionCode 6' '' '### Fork fixes after 1.0-ci4' '' '* a `ctl.sh` fix for $HOME "quoted"' 'versionCode 9999')
+    printf '%s\n' '{"version": "1.0-ci5", "versionCode": 6}' > "$NTD/u.json"
+    (cd "$NTD" && git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm c)
+    nt_none=$(nt_run)
+    nt_none_want=$(printf 'Built by module-release #1.\nversionCode 6')
+    if [ "$nt_got" = "$nt_want" ]; then ok "release body: the changelog section after the last release, as written, after a blank line; not the older one or what follows ---"; else ko "release body: the changelog section after the last release, as written, after a blank line; not the older one or what follows ---"; fi
+    if [ "$nt_none" = "$nt_none_want" ]; then ok "release body: no changelog section after the last release: the body as it was"; else ko "release body: no changelog section after the last release: the body as it was"; fi
   fi
 else
   skip "release versionCode (host-only: needs bash, python3 and git)"
