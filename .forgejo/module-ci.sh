@@ -118,6 +118,19 @@ if [ "$MODE" = build ]; then
     fi
     mkdir -p "$WORK/.ci-home"
     chown -R "$BUILD_UID:$BUILD_UID" "$WORK" "$OUT"
+    # The runner applies this step's file-command files (GITHUB_ENV, GITHUB_PATH, ...) to the steps
+    # after it, the Release step with the forge token and the signing key among them, and creates them
+    # writable by everyone: a BASH_ENV or PATH line from the build user would run its code there as
+    # root. They are made writable by their owner only, and must be as they were after the build
+    # (copies in a directory only root reads).
+    FC_VARS="GITHUB_ENV GITHUB_PATH GITHUB_OUTPUT GITHUB_STATE GITHUB_STEP_SUMMARY"
+    FC_SAVE="$(mktemp -d)"
+    for v in $FC_VARS; do
+        f="${!v:-}"
+        [ -n "$f" ] && { [ -e "$f" ] || [ -L "$f" ]; } || continue
+        [ -f "$f" ] && [ ! -L "$f" ] || die "$v $f is not a regular file"
+        chmod go-w "$f"; cp "$f" "$FC_SAVE/$v"
+    done
     log "building $BASE_SHA as uid $BUILD_UID"
     # The build user gets exactly the variables below. The signing secrets go by environment only,
     # never as argv (an `env -i NAME=value` argv is readable in /proc by other local users): take
@@ -143,6 +156,18 @@ if [ "$MODE" = build ]; then
     ) || build_rc=$?
     # nothing the build user started outlives the build, whether it failed or not
     setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups kill -9 -1 2>/dev/null || true
+    fc_bad=""
+    for v in $FC_VARS; do
+        f="${!v:-}"
+        [ -n "$f" ] || continue
+        if [ -e "$FC_SAVE/$v" ]; then
+            [ -f "$f" ] && [ ! -L "$f" ] && cmp -s "$f" "$FC_SAVE/$v" || fc_bad="$fc_bad $v"
+        elif [ -e "$f" ] || [ -L "$f" ]; then
+            fc_bad="$fc_bad $v"
+        fi
+    done
+    rm -rf "$FC_SAVE"
+    [ -z "$fc_bad" ] || die "the build changed$fc_bad: no release"
     [ "${build_rc:-0}" = 0 ] || die "build failed"
     # OUT belonged to the build user until the kill above: a link left in it would turn the read
     # and the write below into root's read or write of any file. Only a real directory and,

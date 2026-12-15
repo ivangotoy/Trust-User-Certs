@@ -692,6 +692,45 @@ EOF
     link_step out
     link_step hardlink-desc
     link_step hardlink-upstream-desc
+    # fc_step <env|path|none>: the runner makes the step's file-command files (GITHUB_ENV,
+    # GITHUB_PATH, ...) writable by everyone and applies them to the next step, the Release step
+    # with the secrets. A build that writes one stops the build; during the build none is writable
+    # by group or others (here the build user is the file owner, so only the check can stop it).
+    fc_step() {
+        _b="$BW/fc-$1"; _a="$BW/fc-$1-act"; mkdir -p "$_b/.forgejo" "$_a" "$BW/fc-$1-tmp"
+        cp "$TUC_REPO/.forgejo/module-ci.sh" "$_b/.forgejo/"
+        for _f in envs.txt pathcmd.txt outputcmd.txt statecmd.txt SUMMARY.md; do : > "$_a/$_f"; chmod 666 "$_a/$_f"; done
+        case "$1" in
+            env) _plant="echo BASH_ENV=/planted.sh >> '$_a/envs.txt'" ;;
+            path) _plant="echo /planted-bin >> '$_a/pathcmd.txt'" ;;
+            none) _plant="stat -c '%a %n' '$_a'/* > \"\$OUT/modes\"" ;;
+        esac
+        printf 'build() { echo zip > "$OUT/module.zip"; %s; }\n' "$_plant" > "$_b/.forgejo/module-ci.conf"
+        (cd "$_b" && git init -q && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm t) > /dev/null 2>&1
+        if [ "$(PATH="$BW/bin:$PATH" command -v setpriv)" != "$BW/bin/setpriv" ]; then
+            ko "build step fc $1: setpriv stub not first on PATH, not run"; return
+        fi
+        _rc=0
+        (cd "$_b" && env PATH="$BW/bin:$PATH" SETPRIV_LOG="$_b/setpriv.log" TMPDIR="$BW/fc-$1-tmp" SERVER_URL=https://forge.invalid \
+            REPOSITORY=owner/repo BASE_SHA="$(git rev-parse HEAD)" GITHUB_ENV="$_a/envs.txt" GITHUB_PATH="$_a/pathcmd.txt" \
+            GITHUB_OUTPUT="$_a/outputcmd.txt" GITHUB_STATE="$_a/statecmd.txt" GITHUB_STEP_SUMMARY="$_a/SUMMARY.md" \
+            bash .forgejo/module-ci.sh build "$_b") > "$_b/out.log" 2>&1 || _rc=$?
+        if [ "$1" = none ]; then
+            if [ "$_rc" = 0 ] && [ "$(grep -c . "$_b/.ci-out/modes" 2>/dev/null)" = 5 ] && ! grep -v -q '^644 ' "$_b/.ci-out/modes"; then
+                ok "module-ci.sh build step: the step's file-command files are not writable by group or others during the build"
+            else
+                ko "module-ci.sh build step: file-command files during the build (rc=$_rc): $(tr '\n' ' ' < "$_b/.ci-out/modes" 2>/dev/null) $(tail -n 1 "$_b/out.log")"
+            fi
+        elif [ "$_rc" != 0 ] && grep -q 'the build changed GITHUB_' "$_b/out.log" \
+            && grep -q 'kill-requested .*--reuid=1000 .*kill -9 -1' "$_b/setpriv.log"; then
+            ok "module-ci.sh build step: a build that writes the step's file-command file ($1) stops the build"
+        else
+            ko "module-ci.sh build step: a build that writes the step's file-command file ($1) (rc=$_rc): $(tail -n 1 "$_b/out.log")"
+        fi
+    }
+    fc_step env
+    fc_step path
+    fc_step none
     # suite_step <passes|fails>: this repo's own module-ci.conf (without the upstream check, so
     # nothing is fetched); the tree's tests/run.sh is a stub that passes or fails. A failing suite
     # must stop the build before a zip exists.
