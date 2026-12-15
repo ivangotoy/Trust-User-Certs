@@ -44,6 +44,7 @@
 - Each release page links the changelog and lists the commits since the previous release.
 - Releases add a detached Ed25519 signature (`<zip>.sig`) next to the zip; `release-signing.pub` in the repository verifies it (README, Installation). A release without its signing key stops before anything is published.
 - The Action button no longer shows errors of a Live Sync pass that ran at the same moment as the errors of its failed sync. The log now writes the "Manual sync" line once the sync has its turn, and a failed sync, also one of the watcher, ends with the error line `Live sync failed (rc=N)` (a successful one still logs `Live sync finished (rc=0)`); the button prints only the errors between the two.
+- The trust store's SELinux label and the owner of `cacerts-added` are read without `awk` on the PATH. Before, where only busybox had awk, the default label replaced the store's own one, and without `stat` a root-owned `cacerts-added` was not given back to system.
 
 ## v5.4
 

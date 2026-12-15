@@ -913,9 +913,10 @@ fix_permissions() {
   return 0
 }
 
-# Read the SELinux label of a directory (empty string if unavailable).
+# Read the SELinux label of a directory (empty string if unavailable). The
+# first field of the ls line, split by read: awk need not be on PATH.
 read_selinux_context() {
-  _rsc=$(ls -Zd "$1" 2>/dev/null | awk '{print $1}')
+  _rsc=$(ls -Zd "$1" 2>/dev/null | { IFS=' 	' read -r _rsc_l _ && printf '%s' "$_rsc_l"; })
   case "$_rsc" in
     '' | '?') _rsc="" ;;
   esac
@@ -949,7 +950,7 @@ repair_user_cert_dir() {
   _ru_uid=""
   [ -n "$CMD_STAT" ] && _ru_uid=$($CMD_STAT -c %u "$USER_CERT_DIR" 2>/dev/null)
   case "$_ru_uid" in
-    '' | *[!0-9]*) _ru_uid=$(ls -ldn "$USER_CERT_DIR" 2>/dev/null | awk '{print $3}') ;;
+    '' | *[!0-9]*) _ru_uid=$(ls -ldn "$USER_CERT_DIR" 2>/dev/null | { IFS=' 	' read -r _ _ _ru_u _ && printf '%s' "$_ru_u"; }) ;;
   esac
   if [ "$_ru_uid" != "0" ]; then
     unset _ru_uid
