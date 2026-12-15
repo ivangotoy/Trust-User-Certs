@@ -144,6 +144,27 @@ cert_has() {
     $CMD_BASE64 -d 2>/dev/null | grep -q -- "$1"
 }
 
+# cert_b64 <file> - the certificate as one line of base64: the body of a PEM
+# file joined, or a DER file encoded. rc 1 without a base64 tool.
+cert_b64() {
+  [ -n "$CMD_BASE64" ] || return 1
+  if grep -q -- '-----BEGIN' "$1" 2>/dev/null; then
+    sed -n '/-----BEGIN/,/-----END/p' "$1" 2>/dev/null | grep -v -- '-----' | tr -d '\r\n'
+  else
+    $CMD_BASE64 <"$1" 2>/dev/null | tr -d '\r\n'
+  fi
+}
+
+# cert_same <a> <b> - the same certificate: the same bytes, or one is the PEM
+# form of the other (Android 14+ stores a DER user certificate as PEM).
+cert_same() {
+  cmp -s "$1" "$2" 2>/dev/null && return 0
+  _cs_a=$(cert_b64 "$1") && [ -n "$_cs_a" ] && [ "$_cs_a" = "$(cert_b64 "$2")" ]
+  _cs_rc=$?
+  unset _cs_a
+  return "$_cs_rc"
+}
+
 # ── Exclusion rules (AdGuard & friends) ───────────────────────────────────────
 # Hash rules match <hash>.* in the stage. Subject rules are matched only against
 # certificates that came from the user/custom stores - scanning all ~150 system
@@ -202,7 +223,7 @@ remove_conflicting_certs() {
           [ "$_rc_low" != "$_rc_src" ] && [ -f "$_rc_low/$_rc_base" ] && [ ! -L "$_rc_low/$_rc_base" ] || continue
           [ "$_rc_low" = "$USER_CERT_DIR" ] && rule_subject_match "$_rc_low/$_rc_base" >/dev/null && continue
           # The live store (no snapshot) can hold the excluded cert itself.
-          [ "$_rc_low" != "$BASE_CERT_DIR" ] && cmp -s "$_rc_low/$_rc_base" "$_rc_f" 2>/dev/null && continue
+          [ "$_rc_low" != "$BASE_CERT_DIR" ] && cert_same "$_rc_low/$_rc_base" "$_rc_f" && continue
           cp -f "$_rc_low/$_rc_base" "$_rc_dir/" 2>/dev/null
           if [ "$(wc -c <"$_rc_low/$_rc_base")" != "$(wc -c 2>/dev/null <"$_rc_dir/$_rc_base")" ]; then
             log_error "Staging failed: $_rc_base was not copied whole from $_rc_low (is /data full?)"
@@ -355,7 +376,59 @@ stage_certs() {
   fi
   unset _sc_src
 
+  if ! stage_pem; then
+    rm -rf "$CERT_STAGE" 2>/dev/null
+    return 1
+  fi
+
   log_info "Staged $(count_files "$CERT_STAGE") certificates"
+  return 0
+}
+
+# stage_pem - Android 14+: each staged user or custom certificate in DER form
+# becomes PEM (64-column base64 between BEGIN/END CERTIFICATE lines). Android
+# reads both; BoringSSL in Flutter apps reads only PEM from
+# /system/etc/security/cacerts, which gets the same set. Only names from the
+# user or custom dir, and only files that parse as a DER certificate: the
+# stock certificates and a file that is no certificate stay as they are. Each
+# PEM is decoded again and compared with the DER before it replaces it; a
+# mismatch fails the staging (rc 1). Without a base64 tool nothing changes.
+PEM_COLS='????????????????????????????????????????????????????????????????'
+stage_pem() {
+  [ "$SDK" -ge 34 ] && [ -n "$CMD_BASE64" ] || return 0
+  _sp_t="$DATA_DIR/stage_pem.$$"
+  for _sp_f in "$CERT_STAGE"/*; do
+    [ -f "$_sp_f" ] || continue
+    _sp_n="${_sp_f##*/}"
+    [ -f "$USER_CERT_DIR/$_sp_n" ] || [ -f "$CUSTOM_CERT_DIR/$_sp_n" ] || continue
+    grep -q -- '-----BEGIN' "$_sp_f" 2>/dev/null && continue
+    cert_name_hash "$_sp_f" >/dev/null || continue
+    _sp_b=$($CMD_BASE64 <"$_sp_f" 2>/dev/null | tr -d '\r\n')
+    {
+      echo '-----BEGIN CERTIFICATE-----'
+      while [ "${#_sp_b}" -gt 64 ]; do
+        # shellcheck disable=SC2295 # PEM_COLS is a pattern on purpose
+        printf '%s\n' "${_sp_b%"${_sp_b#$PEM_COLS}"}"
+        # shellcheck disable=SC2295
+        _sp_b="${_sp_b#$PEM_COLS}"
+      done
+      printf '%s\n' "$_sp_b"
+      echo '-----END CERTIFICATE-----'
+    } >"$_sp_t" 2>/dev/null
+    sed -n '/-----BEGIN/,/-----END/p' "$_sp_t" 2>/dev/null | grep -v -- '-----' |
+      $CMD_BASE64 -d >"$_sp_t.der" 2>/dev/null
+    if [ -z "$_sp_b" ] || ! cmp -s "$_sp_t.der" "$_sp_f" 2>/dev/null ||
+      ! mv -f "$_sp_t" "$_sp_f" 2>/dev/null; then
+      log_error "Staging failed: $_sp_n could not be converted to PEM intact"
+      rm -f "$_sp_t" "$_sp_t.der" 2>/dev/null
+      unset _sp_t _sp_f _sp_n _sp_b
+      return 1
+    fi
+    rm -f "$_sp_t.der" 2>/dev/null
+    log_debug "Staged $_sp_n as PEM"
+  done
+  rm -f "$_sp_t" 2>/dev/null
+  unset _sp_t _sp_f _sp_n _sp_b
   return 0
 }
 

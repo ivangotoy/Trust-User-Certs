@@ -155,7 +155,7 @@ else
       echo "Wrong file name (Android ignores these files):"
       for f in "$CUSTOM_CERT_DIR"/* "$USER_CERT_DIR"/*; do
         [ -f "$f" ] && [ -f "$store/${f##*/}" ] || continue
-        cmp -s "$f" "$store/${f##*/}" 2>/dev/null || ! cert_excluded "$f" || continue
+        cert_same "$f" "$store/${f##*/}" || ! cert_excluded "$f" || continue
         cert_name_ok "$f" && continue
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
         h=$(cert_name_hash "$f")

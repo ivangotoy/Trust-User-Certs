@@ -115,6 +115,8 @@ The system certificate store moved into the APEX Conscrypt module at `/apex/com.
 1. `post-fs-data.sh` records `DEFERRED=1` and exits
 2. `service.sh` waits for zygote, tears down any previous overlay, then bind mounts the merged set over the APEX path, the versioned APEX path and `/system/etc/security/cacerts` (one tmpfs, so a sync updates all three), also in the mount namespaces of init, zygote and every app already running (zygote is found by its command line, since on some ROMs its process name is `main`)
 
+A user or custom certificate in binary (DER) form - Android saves the ones installed in Settings that way - goes into this set as PEM, the form the TLS library of Flutter apps reads from `/system/etc/security/cacerts`; the file in its own folder stays as it is. The PEM is decoded again and compared with the original before it is used, and without a `base64` tool the DER file is used as before.
+
 The deferred injection runs **before** the Live Sync check, so turning Live Sync off never disables certificate injection.
 
 The certificate set is rebuilt from `base_certs` - a snapshot of the OS trust store taken while no overlay of ours is active - then user certificates, custom certificates and exclusion rules are applied on top. That is why removals propagate.
