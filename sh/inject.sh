@@ -599,6 +599,9 @@ inject_low() {
 }
 
 # ── Android >= 14: bind mount over the conscrypt APEX cacerts ─────────────────
+# The same tmpfs is also bound over $SYSTEM_CERT_DIR: TLS stacks that read the
+# old path (BoringSSL in Flutter apps) see the merged set too. Every mount on
+# these dirs counts as the previous overlay.
 unmount_apex_overlay() {
   _ua_ver="$1"
   _ua_i=0
@@ -613,6 +616,11 @@ unmount_apex_overlay() {
       _ua_i=$((_ua_i + 1))
     done
   fi
+  _ua_i=0
+  while is_mounted "$SYSTEM_CERT_DIR" && [ "$_ua_i" -lt 10 ]; do
+    umount "$SYSTEM_CERT_DIR" 2>/dev/null || umount -l "$SYSTEM_CERT_DIR" 2>/dev/null || break
+    _ua_i=$((_ua_i + 1))
+  done
   # Drop stale binds inside the init, zygote and app namespaces too,
   # otherwise every re-inject stacks another mount on top of the previous one.
   # One nsenter per namespace that has one of them, NS_JOBS at a time.
@@ -628,7 +636,11 @@ unmount_apex_overlay() {
         case "$_ua_todo" in *" $_ua_pid "*) ;; *) _ua_todo="$_ua_todo$_ua_pid " ;; esac
       done
     fi
-    ns_run "$LOCK_DIR/ns_unmount.$$" "$_ua_todo" ns_unmount_all "$APEX_CONSCRYPT_DIR" "$_ua_vd"
+    # shellcheck disable=SC2086
+    for _ua_pid in $(pids_with_mount "$SYSTEM_CERT_DIR" $_ua_ns); do
+      case "$_ua_todo" in *" $_ua_pid "*) ;; *) _ua_todo="$_ua_todo$_ua_pid " ;; esac
+    done
+    ns_run "$LOCK_DIR/ns_unmount.$$" "$_ua_todo" ns_unmount_all "$APEX_CONSCRYPT_DIR" "$_ua_vd" "$SYSTEM_CERT_DIR"
     rm -f "$LOCK_DIR/ns_unmount.$$"
   fi
   unset _ua_ver _ua_i _ua_pid _ua_ns _ua_vd _ua_todo
@@ -686,16 +698,27 @@ ns_unmount() {
 }
 
 # ns_bind <pid> <probe> [versioned dir] - binds $TEMP_MOUNT onto the trust
-# store (and the versioned APEX path, if given and present) in that namespace,
-# with one nsenter. Only if the namespace sees the new set at $TEMP_MOUNT
-# (<probe> is one of its files): a namespace without the staging tmpfs would
-# get an empty dir bound over its trust store. rc 0 bound, 1 failed or not
-# visible. The caller skips namespaces that already have the overlay.
+# store (and the versioned APEX path, if given and present, and
+# $SYSTEM_CERT_DIR) in that namespace, with one nsenter; a dir that is already
+# a mount point there (by propagation) is left as it is. Only if the namespace
+# sees the new set at $TEMP_MOUNT (<probe> is one of its files): a namespace
+# without the staging tmpfs would get an empty dir bound over its trust store.
+# rc 0 bound, 1 failed or not visible. The caller skips namespaces that
+# already have the overlay on the trust store and on $SYSTEM_CERT_DIR.
+NS_BIND_SH='has() {
+  while IFS= read -r l; do
+    case "$l" in *" $1 "*) return 0 ;; esac
+  done </proc/self/mountinfo
+  return 1
+}
+[ -f "$1/$3" ] || exit 1
+has "$2" || mount --bind "$1" "$2" || exit 1
+[ -n "$4" ] && [ -d "$4" ] && ! has "$4" && mount --bind "$1" "$4"
+[ -d "$5" ] && ! has "$5" && mount --bind "$1" "$5"
+exit 0'
 ns_bind() {
-  $CMD_NSENTER --mount="$PROC_DIR/$1/ns/mnt" -- /system/bin/sh -c \
-    '[ -f "$1/$3" ] && mount --bind "$1" "$2" || exit 1
-     [ -n "$4" ] && [ -d "$4" ] && mount --bind "$1" "$4"
-     exit 0' tuc "$TEMP_MOUNT" "$APEX_CONSCRYPT_DIR" "$2" "$3" 2>/dev/null
+  $CMD_NSENTER --mount="$PROC_DIR/$1/ns/mnt" -- /system/bin/sh -c "$NS_BIND_SH" \
+    tuc "$TEMP_MOUNT" "$APEX_CONSCRYPT_DIR" "$2" "$3" "$SYSTEM_CERT_DIR" 2>/dev/null
 }
 
 # Order: the new set is built and checked on its own tmpfs first; the active
@@ -769,6 +792,11 @@ inject_high() {
       log_warn "bind failed: $_ih_ver/cacerts"
     fi
   fi
+  if mount -o bind "$TEMP_MOUNT" "$SYSTEM_CERT_DIR" 2>/dev/null; then
+    log_debug "bind ok: $SYSTEM_CERT_DIR"
+  else
+    log_warn "bind failed: $SYSTEM_CERT_DIR"
+  fi
 
   # init, the zygotes (found by argv0: zygote64's comm is "main" on HyperOS)
   # and the apps already running, each in its own mount namespace.
@@ -783,13 +811,16 @@ inject_high() {
     _ih_vdir=""
     [ -n "$_ih_ver" ] && [ -d "$_ih_ver/cacerts" ] && _ih_vdir="$_ih_ver/cacerts"
     _ih_ns=$(ns_pids)
-    # Already a mount point there: reached by propagation from the bind above.
+    # Already a mount point there: reached by propagation from the binds
+    # above. A namespace needs ns_bind unless it has both.
     # shellcheck disable=SC2086 # the pid list is split on purpose
     _ih_has=" $(pids_with_mount "$APEX_CONSCRYPT_DIR" $_ih_ns | tr '\n' ' ') "
+    # shellcheck disable=SC2086
+    _ih_shas=" $(pids_with_mount "$SYSTEM_CERT_DIR" $_ih_ns | tr '\n' ' ') "
     _ih_todo=""
     for _ih_pid in $_ih_ns; do
-      case "$_ih_has" in
-        *" $_ih_pid "*) _ih_ns_had=$((_ih_ns_had + 1)) ;;
+      case "$_ih_has$_ih_shas" in
+        *" $_ih_pid "*" $_ih_pid "*) _ih_ns_had=$((_ih_ns_had + 1)) ;;
         *) _ih_todo="$_ih_todo $_ih_pid" ;;
       esac
     done
@@ -806,7 +837,7 @@ inject_high() {
     rm -f "$_ih_res"
     # Safety net: a bind can still propagate into a namespace handled before
     # it. One grep counts the mounts everywhere; only a stacked one is fixed.
-    for _ih_d in "$APEX_CONSCRYPT_DIR" $_ih_vdir; do
+    for _ih_d in "$APEX_CONSCRYPT_DIR" $_ih_vdir "$SYSTEM_CERT_DIR"; do
       # shellcheck disable=SC2086 # the pid list is split on purpose
       for _ih_pid in $(pids_with_stacked_mount "$_ih_d" $_ih_ns); do
         log_debug "stacked mount on $_ih_d in pid $_ih_pid - trimmed"
@@ -816,7 +847,7 @@ inject_high() {
     log_debug "namespace binds: $_ih_ns_ok new, $_ih_ns_had already there, $_ih_ns_fail failed"
     [ "$_ih_ns_fail" -gt 0 ] &&
       log_warn "$_ih_ns_fail running process(es) could not get the new set; they see it once restarted"
-    unset _ih_ns_ok _ih_ns_had _ih_ns_fail _ih_probe _ih_f _ih_vdir _ih_ns _ih_has _ih_todo _ih_res _ih_rc _ih_d
+    unset _ih_ns_ok _ih_ns_had _ih_ns_fail _ih_probe _ih_f _ih_vdir _ih_ns _ih_has _ih_shas _ih_todo _ih_res _ih_rc _ih_d
   else
     log_warn "Skipping namespace binds - nsenter is unavailable on this device"
   fi

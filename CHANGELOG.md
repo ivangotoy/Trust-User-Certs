@@ -52,6 +52,7 @@
 ### Fork build after v5.5-ci28
 - The Action button runs its sync first and then shows the status, so one press reports the state that sync left. Before, it showed the status read before the sync (the order since the button came in), so a press that put a new certificate into the trust store still said PARTIAL until the next press.
 - When the status is PARTIAL, the Action button names each user or custom certificate that is not in the trust store, under "Not in the trust store". Before, it gave only the count.
+- Android 14+: the merged certificate set is also bind mounted over `/system/etc/security/cacerts` (the same tmpfs as the APEX store, in the same namespaces), so apps whose own TLS library reads that path, such as Flutter apps, trust user and custom certificates too. A bind that fails there is logged as a warning; the APEX store alone decides whether the inject is verified. Android 13 and below are unchanged.
 
 ## v5.4
 

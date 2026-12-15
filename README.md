@@ -10,7 +10,7 @@ A KernelSU / Magisk / APatch module that injects user-installed CA certificates 
 
 Android separates certificates into two stores: **system** (trusted by all apps) and **user** (trusted only by apps that opt in). Since Android 7, most apps ignore user certificates entirely, which makes HTTP proxies and traffic analyzers (HttpCanary, mitmproxy, Burp, Charles…) difficult to use.
 
-This module merges the user certificates from `/data/misc/user/0/cacerts-added` - plus any custom certificates you drop into its own directory - into the system trust store, so every app sees them as system-trusted. On Android 14+ it bind mounts into the APEX Conscrypt directory, which is the only method that works reliably on modern Android.
+This module merges the user certificates from `/data/misc/user/0/cacerts-added` - plus any custom certificates you drop into its own directory - into the system trust store, so every app sees them as system-trusted. On Android 14+ it bind mounts into the APEX Conscrypt directory, which is the only method that works reliably on modern Android, and puts the same set over `/system/etc/security/cacerts`, which apps with their own TLS library (Flutter apps, for one) still read.
 
 Install and remove certificates the normal way in Android Settings; with Live Sync on, the change reaches the system store within a few seconds, without a reboot.
 
@@ -113,7 +113,7 @@ At the `post-fs-data` stage a tmpfs is mounted over `/system/etc/security/cacert
 The system certificate store moved into the APEX Conscrypt module at `/apex/com.android.conscrypt/cacerts`. Bind mounting during `post-fs-data` is unreliable because the APEX is mounted but not yet finalised. Instead:
 
 1. `post-fs-data.sh` records `DEFERRED=1` and exits
-2. `service.sh` waits for zygote, tears down any previous overlay, then bind mounts the merged set over the APEX path, the versioned APEX path, and the mount namespaces of init, zygote and every app already running (zygote is found by its command line, since on some ROMs its process name is `main`)
+2. `service.sh` waits for zygote, tears down any previous overlay, then bind mounts the merged set over the APEX path, the versioned APEX path and `/system/etc/security/cacerts` (one tmpfs, so a sync updates all three), also in the mount namespaces of init, zygote and every app already running (zygote is found by its command line, since on some ROMs its process name is `main`)
 
 The deferred injection runs **before** the Live Sync check, so turning Live Sync off never disables certificate injection.
 
