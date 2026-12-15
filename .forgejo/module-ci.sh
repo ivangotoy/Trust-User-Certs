@@ -368,6 +368,8 @@ PREV_TAG="$(git describe --tags --abbrev=0 --match 'v*' "$SRC_SHA" 2>/dev/null |
 CHANGES=""
 [ -z "$PREV_TAG" ] || CHANGES="$(git log --no-merges --format='- %s' "$PREV_TAG..$SRC_SHA" | { grep -v '^- update\.json: ' || true; })"
 [ -z "$CHANGELOG_URL" ] || BODY="$BODY"$'\n'"Changelog: $CHANGELOG_URL"
+# how to check the zip's signature, after a blank line (the parsed lines are only read above it)
+BODY="$BODY"$'\n\n'"Signature: verify $SIG_NAME with $SIGN_PUB from the repository (OpenSSL 3.0 or newer): \`openssl pkeyutl -verify -rawin -pubin -inkey $SIGN_PUB -in $ZIP_NAME -sigfile $SIG_NAME\`"
 [ -z "$CHANGES" ] || BODY="$BODY"$'\n\n'"Changes since $PREV_TAG:"$'\n'"$CHANGES"
 # notes - the section of CHANGELOG_PATH at SRC_SHA headed "... after <V>", V the version
 # main's UPDATE_JSON_PATH names (the last release), up to the next heading or "---", cut

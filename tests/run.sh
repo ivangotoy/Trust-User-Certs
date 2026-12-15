@@ -362,6 +362,7 @@ if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1 && command -v python3
   {
     echo 'set -euo pipefail'
     echo 'RUN_NUMBER=9 DESC= VC=21 ZIP_SHA=abc123 ZIP_NAME=Mod-v1-ci9.zip UPDATE_URL=https://forge.invalid/u.json'
+    echo 'SIG_NAME=Mod-v1-ci9.zip.sig SIGN_PUB=release-signing.pub'
     echo 'SRC_SHA=$1 CHANGELOG_URL=$2'
     sed -n '/^release_vc() {/,/^print(best)/p' "$TUC_REPO/.forgejo/module-ci.sh"
     awk '/^\[ "\$\(http_code "\/tags\/\$TAG"\)" = 404 \]/ { on = 1; next } /^REQ="\$\(python3 -I -c .import json,sys;print\(json.dumps\(\{"tag_name"/ { exit } on' \
@@ -378,16 +379,21 @@ if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1 && command -v python3
     ko "release body: fixture repo could not be created"
   else
     if bd_run "" && [ "$(sed -n 2,4p "$BDW/repo/body" | tr '\n' '|')" = "versionCode 21|sha256 abc123  Mod-v1-ci9.zip|updateJson https://forge.invalid/u.json|" ] \
-      && [ "$(wc -l < "$BDW/repo/body")" -eq 4 ] && [ "$(cat "$BDW/repo/vc")" = 21 ]; then
-      ok "release body: no previous tag, no changelog: the four lines as before"
+      && [ "$(wc -l < "$BDW/repo/body")" -eq 6 ] && [ "$(cat "$BDW/repo/vc")" = 21 ]; then
+      ok "release body: no previous tag, no changelog: the four lines as before, then the signature line"
     else ko "release body: no tag: $(tr '\n' '|' < "$BDW/repo/body" 2>/dev/null) $(tail -n 2 "$BDW/out" | tr '\n' ' ')"; fi
+    # how to check the zip's signature: below the parsed lines, after a blank line
+    _bd_sig='Signature: verify Mod-v1-ci9.zip.sig with release-signing.pub from the repository (OpenSSL 3.0 or newer): `openssl pkeyutl -verify -rawin -pubin -inkey release-signing.pub -in Mod-v1-ci9.zip -sigfile Mod-v1-ci9.zip.sig`'
+    if bd_run "" && [ "$(sed -n '5,$p' "$BDW/repo/body" | tr '\n' '|')" = "|$_bd_sig|" ] && [ "$(cat "$BDW/repo/vc")" = 21 ]; then
+      ok "release body: the command that verifies the signature, after a blank line below the parsed lines"
+    else ko "release body: signature line: $(tr '\n' '|' < "$BDW/repo/body" 2>/dev/null) $(tail -n 2 "$BDW/out" | tr '\n' ' ')"; fi
     git -C "$BDW/repo" tag v1-ci8
     bd_commit "update.json: v1-ci8 (versionCode 20)" && bd_commit "fix the thing" && bd_commit "versionCode 99 in a subject" \
       && bd_commit "update.json: v1-ci8b (versionCode 20)"
     if bd_run "https://forge.invalid/raw/CHANGELOG.md" \
       && [ "$(sed -n 1p "$BDW/repo/body" | cut -c1-${#_bd_head})" = "$_bd_head" ] \
       && [ "$(sed -n 2,4p "$BDW/repo/body" | tr '\n' '|')" = "versionCode 21|sha256 abc123  Mod-v1-ci9.zip|updateJson https://forge.invalid/u.json|" ] \
-      && [ "$(sed -n '5,$p' "$BDW/repo/body" | tr '\n' '|')" = "Changelog: https://forge.invalid/raw/CHANGELOG.md||Changes since v1-ci8:|- versionCode 99 in a subject|- fix the thing|" ] \
+      && [ "$(sed -n '5,$p' "$BDW/repo/body" | tr '\n' '|')" = "Changelog: https://forge.invalid/raw/CHANGELOG.md||$_bd_sig||Changes since v1-ci8:|- versionCode 99 in a subject|- fix the thing|" ] \
       && [ "$(cat "$BDW/repo/vc")" = 21 ]; then
       ok "release body: changelog link and the commits since the previous tag, update.json commits left out, versionCode line unchanged"
     else ko "release body: changes: $(tr '\n' '|' < "$BDW/repo/body" 2>/dev/null) vc=$(cat "$BDW/repo/vc" 2>/dev/null) $(tail -n 2 "$BDW/out" | tr '\n' ' ')"; fi

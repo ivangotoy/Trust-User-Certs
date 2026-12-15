@@ -61,7 +61,7 @@ Fork releases after v5.4-ci22 carry a detached Ed25519 signature `Trust-User-Cer
 openssl pkeyutl -verify -rawin -pubin -inkey release-signing.pub -in Trust-User-Certs-<version>.zip -sigfile Trust-User-Certs-<version>.zip.sig
 ```
 
-It prints `Signature Verified Successfully` for an untouched zip. The private key exists only as a secret of the fork's release CI, so the signature proves the zip came from that CI; it does not protect against a compromise of the forge or its CI themselves.
+It prints `Signature Verified Successfully` for an untouched zip. Each fork release page gives this command with its own file names. The private key exists only as a secret of the fork's release CI, so the signature proves the zip came from that CI; it does not protect against a compromise of the forge or its CI themselves.
 
 <img width="300" alt="Trust-User-Certs" src="https://raw.githubusercontent.com/nikakvo/Trust-User-Certs/main/Trust-User-Certs.jpg" />
 
