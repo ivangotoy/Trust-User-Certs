@@ -143,6 +143,25 @@ test_action_names_a_user_cert_and_a_non_certificate() {
   assert_grep "^  user 12345678.0: Android looks it up as $TEST_HASH.0$" "$TUC_ROOT/action.out" "user-store line"
 }
 
+# Android 14+ stores a DER user cert as PEM. Under a rule added after the sync
+# (the guard keeps this press's sync from applying it) that copy still counts
+# in --status, here as a wrong file name, and the list names it the same way.
+test_action_names_the_wrong_name_of_a_stored_der_cert() {
+  action_device 34
+  mkdir -p "$TUC_USER"
+  sed -n '/-----BEGIN/,/-----END/p' "$TUC_REPO/tests/fixtures/other-ca.pem" | grep -v -- ----- |
+    base64 -d >"$TUC_USER/12345678.0"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  printf 'TUC Other CA\n' >"$TUC_DATA/exclude_subjects"
+  : >"$TUC_DATA/blocked"
+  out=$(run_mod action.sh)
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_grep "^Status: BLOCKED" "$TUC_ROOT/action.out" "state"
+  assert_grep "^User certificates: 0/1 trusted$" "$TUC_ROOT/action.out" "user line"
+  assert_grep "^  user 12345678.0: Android looks it up as $OTHER_HASH.0$" "$TUC_ROOT/action.out" "wrong name listed"
+}
+
 # A failed sync names its cause from the log: plain Magisk has no WebUI to
 # open service.log with.
 test_action_names_the_error_of_a_failed_sync() {

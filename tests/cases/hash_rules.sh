@@ -84,3 +84,17 @@ test_subject_rule_does_not_restage_the_excluded_cert_from_the_live_store() {
   assert_no_file "$TUC_DATA/cert_stage/0000000a.0" "excluded cert not staged"
   assert_eq "$(count "$TUC_DATA/cert_stage")" 2 "stage size"
 }
+
+# Android 14+ stores a DER user cert as PEM: that PEM copy in the live store
+# (no snapshot) is the excluded certificate too, and is not staged again.
+test_subject_rule_does_not_restage_the_pem_copy_of_an_excluded_der_cert() {
+  new_device 34
+  mkdir -p "$TUC_USER"
+  sed -n '/-----BEGIN/,/-----END/p' "$TUC_REPO/tests/fixtures/test-ca.pem" | grep -v -- ----- | base64 -d >"$TUC_USER/0000000a.0"
+  sed -n '/-----BEGIN/,/-----END/p' "$TUC_REPO/tests/fixtures/test-ca.pem" >"$TUC_APEX/0000000a.0"
+  printf 'TUC Test Root\n' >"$TUC_DATA/exclude_subjects"
+  in_mod 'is_mounted() { return 0; }; stage_certs'
+  assert_eq "$(ls "$TUC_DATA/base_certs" 2>/dev/null | wc -l)" 0 "precondition: no snapshot"
+  assert_no_file "$TUC_DATA/cert_stage/0000000a.0" "excluded cert not staged"
+  assert_eq "$(count "$TUC_DATA/cert_stage")" 2 "stage size"
+}

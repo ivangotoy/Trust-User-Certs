@@ -35,6 +35,7 @@ test_android14_stores_a_der_user_cert_as_pem() {
   pemc_body "$f" | base64 -d >"$TUC_ROOT/back.der"
   cmp -s "$TUC_ROOT/back.der" "$TUC_ROOT/source.der" || fail "the PEM does not decode to the user cert"
   cmp -s "$TUC_USER/$OTHER_HASH.0" "$TUC_ROOT/source.der" || fail "the user cert itself was changed"
+  assert_eq "$(ls "$TUC_DATA" | grep -c '^stage_pem\.')" 0 "no conversion temp file left"
   run_mod service.sh --status >"$TUC_ROOT/status.out"
   assert_grep "^USER_TRUSTED=1$" "$TUC_ROOT/status.out" "trusted in --status"
   assert_grep "^USER_EXCLUDED=0$" "$TUC_ROOT/status.out" "not excluded in --status"
@@ -78,6 +79,49 @@ test_android14_der_cert_without_base64_is_stored_as_der() {
   run_mod post-fs-data.sh
   run_mod service.sh
   cmp -s "$TUC_APEX/$OTHER_HASH.0" "$TUC_USER/$OTHER_HASH.0" || fail "the DER cert was not stored as it is"
+}
+
+# Without a base64 tool a store copy with the bytes of its source is still the
+# same certificate: a hash rule added after the sync leaves it trusted in
+# --status until the next sync takes it out.
+test_rule_on_a_stored_cert_without_base64() {
+  new_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  printf 'CMD_BASE64=\n' >"$TUC_ROOT/hooks.sh"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  printf '%s\n' "$TEST_HASH" >"$TUC_DATA/exclude_hashes"
+  run_mod service.sh --status >"$TUC_ROOT/status.out"
+  assert_grep "^USER_TRUSTED=1$" "$TUC_ROOT/status.out" "still in the store: trusted"
+  assert_grep "^USER_EXCLUDED=0$" "$TUC_ROOT/status.out" "still in the store: not excluded"
+}
+
+# A custom certificate in DER form is stored as PEM too.
+test_android14_stores_a_der_custom_cert_as_pem() {
+  new_device 34
+  mkdir -p "$TUC_DATA/certs"
+  pemc_der other-ca.pem "$TUC_DATA/certs/$OTHER_HASH.0"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  f="$TUC_APEX/$OTHER_HASH.0"
+  assert_eq "$(sed -n 1p "$f")" "-----BEGIN CERTIFICATE-----" "stored as PEM"
+  pemc_body "$f" | base64 -d >"$TUC_ROOT/back.der"
+  cmp -s "$TUC_ROOT/back.der" "$TUC_DATA/certs/$OTHER_HASH.0" || fail "the PEM does not decode to the custom cert"
+  run_mod service.sh --status >"$TUC_ROOT/status.out"
+  assert_grep "^CUSTOM_TRUSTED=1$" "$TUC_ROOT/status.out" "trusted in --status"
+}
+
+# Only user and custom certificates are converted: a stock certificate in DER
+# form stays as it is.
+test_android14_stock_der_cert_stays_der() {
+  new_device 34
+  pemc_der other-ca.pem "$TUC_APEX/$OTHER_HASH.0"
+  "$TUC_REAL_CP" "$TUC_APEX/$OTHER_HASH.0" "$TUC_ROOT/stock.der"
+  user_cert test-ca.pem "$TEST_HASH.0"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  assert_file "$TUC_APEX/$TEST_HASH.0" "the user cert in the store"
+  cmp -s "$TUC_APEX/$OTHER_HASH.0" "$TUC_ROOT/stock.der" || fail "the stock DER cert was changed"
 }
 
 # Android 13 and below store the files as they are; on 14+ a file that is
