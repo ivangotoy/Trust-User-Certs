@@ -24,7 +24,7 @@ Install and remove certificates the normal way in Android Settings; with Live Sy
 - **Removal propagates** - deleting a certificate removes it from the system store on the next sync, because the set is rebuilt from a pristine snapshot of the OS store
 - **Custom certificates** - a root-only drop-in directory, watched by Live Sync
 - **Web UI** - status, certificate list, Live Sync toggle, log level, actions, a filterable log and a built-in **help page**
-- **Action button** - in the root manager's module list (Magisk v28+, KernelSU, APatch): runs one sync (a failed one prints the first errors it logged, or that another sync was still running; while the bootloop guard is active it prints the `service.sh --reset-fail` command that lifts it), then shows the status that sync left (naming each certificate with a wrong file name and the name it needs), also where there is no WebUI
+- **Action button** - in the root manager's module list (Magisk v28+, KernelSU, APatch): runs one sync (a failed one prints the first errors it logged, or that another sync was still running; while the bootloop guard is active it prints the `service.sh --reset-fail` command that lifts it), then shows the status that sync left (naming each certificate with a wrong file name and the name it needs, and each one that is not in the trust store), also where there is no WebUI
 - **Bootloop protection** - the fail counter is cleared only after `sys.boot_completed`, so it reflects an actual survived boot
 - **Configurable exclusion rules** - by subject hash or by a substring of the certificate body (ships with an AdGuard rule)
 - **No unchecked dependencies** - `nsenter`, `setsid`, `nohup`, `pgrep`, `pkill`, `stat`, `base64`, `mkfifo`, `od`, `awk` and `md5sum` are resolved at runtime with a busybox fallback and, where possible, a pure-shell implementation
@@ -262,7 +262,7 @@ Expect `WATCH_MODE=events` and exactly two processes: the watcher and its `inoti
 The trust store is not overlaid. Check the service log for `Verify FAILED`; the usual cause is a failed bind mount. Try Force Inject.
 
 **Status shows PARTIAL**
-The overlay is active but not every user or custom certificate is trusted: one did not reach the store, or it has a wrong file name (Android ignores it, the card is tagged *wrong file name* and shows the right name). The certificate list marks which one. A certificate dropped by an exclusion rule is labelled *excluded by rule* and does not count as a failure.
+The overlay is active but not every user or custom certificate is trusted: one did not reach the store, or it has a wrong file name (Android ignores it, the card is tagged *wrong file name* and shows the right name). The certificate list marks which one; the Action button names it too. A certificate dropped by an exclusion rule is labelled *excluded by rule* and does not count as a failure.
 
 **Status shows BLOCKED**
 The bootloop guard tripped after three boots that did not complete. Until it is lifted nothing injects on its own: Live Sync and Force Sync skip, only Force Inject (which lifts the guard when it succeeds) injects. Press Reset Fail Counter, or:

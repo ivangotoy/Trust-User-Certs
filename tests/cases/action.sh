@@ -161,6 +161,24 @@ test_action_names_the_error_of_a_failed_sync() {
     "See /data/adb/trust-user-certs/logs/service.log" "log path after the errors"
 }
 
+# A certificate the sync could not put into the trust store is named under
+# the PARTIAL state; one that is in the store is not.
+test_action_names_a_certificate_missing_from_the_store() {
+  action_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  user_cert other-ca.pem "$OTHER_HASH.0"
+  out=$(TUC_CP_FAIL_SRC="cacerts-added/$OTHER_HASH" run_mod action.sh)
+  rc=$?
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_eq "$rc" 1 "exit code"
+  assert_grep "^Status: PARTIAL - not every certificate is in the store$" "$TUC_ROOT/action.out" "state after the failed sync"
+  assert_eq "$(sed -n '/^Not in the trust store/,/^[^ N]/p' "$TUC_ROOT/action.out" | grep -v '^[^ N]' | tr '\n' '|')" \
+    "Not in the trust store (apps do not trust these yet):|  user $OTHER_HASH.0|" \
+    "the missing certificate is named"
+}
+
 # Only this sync's errors count (an older one sits before its separator), and
 # no more than the first three of them.
 test_action_prints_the_first_three_errors_of_this_sync() {

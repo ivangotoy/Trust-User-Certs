@@ -51,6 +51,7 @@
 
 ### Fork build after v5.5-ci28
 - The Action button runs its sync first and then shows the status, so one press reports the state that sync left. Before, it showed the status read before the sync (the order since the button came in), so a press that put a new certificate into the trust store still said PARTIAL until the next press.
+- When the status is PARTIAL, the Action button names each user or custom certificate that is not in the trust store, under "Not in the trust store". Before, it gave only the count.
 
 ## v5.4
 

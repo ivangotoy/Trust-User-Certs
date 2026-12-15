@@ -3,9 +3,10 @@
 #
 # action.sh - the root manager's Action button (Magisk v28+, KernelSU,
 # APatch): runs one Live Sync pass, then prints the module status it left
-# (naming every certificate with a wrong file name and the name it needs). It
-# never runs Force Inject, so it cannot lift the bootloop guard. A failed sync
-# also prints the first errors it logged, or that another sync was running.
+# (naming every certificate with a wrong file name and the name it needs, and
+# every one that is not in the trust store). It never runs Force Inject, so
+# it cannot lift the bootloop guard. A failed sync also prints the first
+# errors it logged, or that another sync was running.
 # Exit code: the sync's.
 
 MODDIR="${0%/*}"
@@ -165,6 +166,25 @@ else
         else
           echo "  $src ${f##*/}: Android looks it up as $h.0"
         fi
+      done
+    )
+  fi
+  missing=$((want - st_trusted - st_bad + cwant - st_ctrusted - st_cbad))
+  if [ "$st_mounted" = 1 ] && [ "$st_store" -gt 0 ] && [ "$missing" -gt 0 ]; then
+    # Counted as in --status: not excluded by a rule and no file of that name
+    # in the store. Same subshell as for the wrong names above.
+    (
+      set +f
+      unset IFS
+      . "$MODDIR/sh/common.sh"
+      . "$MODDIR/sh/inject.sh"
+      store=$(trust_store_dir)
+      echo "Not in the trust store (apps do not trust these yet):"
+      for f in "$CUSTOM_CERT_DIR"/* "$USER_CERT_DIR"/*; do
+        [ -f "$f" ] && [ ! -f "$store/${f##*/}" ] || continue
+        cert_excluded "$f" && continue
+        if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
+        echo "  $src ${f##*/}"
       done
     )
   fi
