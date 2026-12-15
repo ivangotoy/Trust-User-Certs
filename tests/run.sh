@@ -256,6 +256,16 @@ EOF
     nt_none_want=$(printf 'Built by module-release #1.\nversionCode 6')
     if [ "$nt_got" = "$nt_want" ]; then ok "release body: the changelog section after the last release, as written, after a blank line; not the older one or what follows ---"; else ko "release body: the changelog section after the last release, as written, after a blank line; not the older one or what follows ---"; fi
     if [ "$nt_none" = "$nt_none_want" ]; then ok "release body: no changelog section after the last release: the body as it was"; else ko "release body: no changelog section after the last release: the body as it was"; fi
+    # a section longer than 60000 characters JSON-escaped is cut at a whole character, at most 60000
+    # escaped (a non-ASCII character is 6 of them): the request stays below Linux's argument limit
+    python3 -I -c 'import sys; sys.stdout.buffer.write(("# Changelog\n\n### Fork fixes after 1.0-ci5\n\n" + "\u00e9" * 20000 + "\n").encode())' > "$NTD/CL.md"
+    (cd "$NTD" && git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm c)
+    nt_long=$(nt_run | python3 -I -c 'import json,sys
+b = sys.stdin.buffer.read().decode(); head = "Built by module-release #1.\nversionCode 6\n\n"
+want = "### Fork fixes after 1.0-ci5\n\n" + "\u00e9" * 20000
+s = b[len(head):] if b.startswith(head) else ""; n = len(json.dumps(s)) - 2
+print("cut" if s and want.startswith(s) and 60000 - 6 < n <= 60000 else "escaped length %d" % n)')
+    if [ "$nt_long" = cut ]; then ok "release body: a changelog section over 60000 escaped characters is cut at a whole character to at most 60000"; else ko "release body: a changelog section over 60000 escaped characters is cut at a whole character to at most 60000: $nt_long"; fi
   fi
 else
   skip "release versionCode (host-only: needs bash, python3 and git)"
