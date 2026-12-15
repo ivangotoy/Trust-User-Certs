@@ -510,51 +510,41 @@ cmd_config() {
   return 0
 }
 
+# status_count <dir> <store> - the --status counts of one certificate dir:
+# _st_all files, _st_excluded kept out by a rule, and of those in the store
+# _st_trusted under a name Android looks up and _st_badname under one it
+# never looks up (not trusted).
+status_count() {
+  _st_all=0
+  _st_trusted=0
+  _st_excluded=0
+  _st_badname=0
+  [ -d "$1" ] || return 0
+  for _st_f in "$1"/*; do
+    [ -f "$_st_f" ] || continue
+    _st_all=$((_st_all + 1))
+    if cert_is_excluded "$_st_f" "$2"; then
+      _st_excluded=$((_st_excluded + 1))
+      continue
+    fi
+    [ -f "$2/${_st_f##*/}" ] || continue
+    if cert_name_ok "$_st_f"; then
+      _st_trusted=$((_st_trusted + 1))
+    else
+      _st_badname=$((_st_badname + 1))
+    fi
+  done
+  unset _st_f
+}
+
 cmd_status() {
   _store=$(trust_store_dir)
 
-  _users=0
-  _trusted=0
-  _excluded=0
-  _badname=0
-  if [ -d "$USER_CERT_DIR" ]; then
-    for _f in "$USER_CERT_DIR"/*; do
-      [ -f "$_f" ] || continue
-      _users=$((_users + 1))
-      if cert_is_excluded "$_f" "$_store"; then
-        _excluded=$((_excluded + 1))
-        continue
-      fi
-      [ -f "$_store/${_f##*/}" ] || continue
-      # In the store under a name Android never looks up: not trusted.
-      if cert_name_ok "$_f"; then
-        _trusted=$((_trusted + 1))
-      else
-        _badname=$((_badname + 1))
-      fi
-    done
-  fi
-
-  _cust=0
-  _ctrusted=0
-  _cexcluded=0
-  _cbadname=0
-  if [ -d "$CUSTOM_CERT_DIR" ]; then
-    for _f in "$CUSTOM_CERT_DIR"/*; do
-      [ -f "$_f" ] || continue
-      _cust=$((_cust + 1))
-      if cert_is_excluded "$_f" "$_store"; then
-        _cexcluded=$((_cexcluded + 1))
-        continue
-      fi
-      [ -f "$_store/${_f##*/}" ] || continue
-      if cert_name_ok "$_f"; then
-        _ctrusted=$((_ctrusted + 1))
-      else
-        _cbadname=$((_cbadname + 1))
-      fi
-    done
-  fi
+  status_count "$USER_CERT_DIR" "$_store"
+  _users=$_st_all _trusted=$_st_trusted _excluded=$_st_excluded _badname=$_st_badname
+  status_count "$CUSTOM_CERT_DIR" "$_store"
+  _cust=$_st_all _ctrusted=$_st_trusted _cexcluded=$_st_excluded _cbadname=$_st_badname
+  unset _st_all _st_trusted _st_excluded _st_badname
 
   if watcher_is_running; then
     _wstate="running"
