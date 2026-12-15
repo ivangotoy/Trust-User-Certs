@@ -20,6 +20,10 @@ esac
 MODDIR=$(cd "$MODDIR" 2>/dev/null && pwd) || MODDIR="/data/adb/modules/trust-user-certs"
 SVC="$MODDIR/service.sh"
 
+# cn_of <file> - " (<common name>)" for a list line, or nothing (no CN, or
+# no tool to read it). Only in the listing subshells, which source common.sh.
+cn_of() { _cn=$(cert_cn "$1") && printf ' (%s)' "$_cn"; }
+
 num() {
   case "$1" in
     '' | *[!0-9]*) echo 0 ;;
@@ -161,11 +165,11 @@ else
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
         h=$(cert_name_hash "$f")
         if [ -z "$h" ]; then
-          printf '%s\n' "  $src ${f##*/}: is not named <subject_hash_old>.0"
+          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): is not named <subject_hash_old>.0"
         elif [ "$src" = custom ]; then
-          printf '%s\n' "  $src ${f##*/}: rename it to $h.0"
+          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): rename it to $h.0"
         else
-          printf '%s\n' "  $src ${f##*/}: Android looks it up as $h.0"
+          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): Android looks it up as $h.0"
         fi
       done
     )
@@ -185,7 +189,7 @@ else
         [ -f "$f" ] && [ ! -f "$store/${f##*/}" ] || continue
         cert_is_excluded "$f" "$store" && continue
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
-        printf '%s\n' "  $src ${f##*/}"
+        printf '%s\n' "  $src ${f##*/}$(cn_of "$f")"
       done
     )
   fi
@@ -202,7 +206,7 @@ else
         [ -f "$f" ] || continue
         cert_is_excluded "$f" "$store" || continue
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
-        printf '%s\n' "  $src ${f##*/}"
+        printf '%s\n' "  $src ${f##*/}$(cn_of "$f")"
       done
     )
   fi

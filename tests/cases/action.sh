@@ -124,7 +124,7 @@ HOOK
   printf '%s\n' "$out" >"$TUC_ROOT/action.out"
   assert_grep "^Status: PARTIAL - 2 certificate(s) with a wrong file name$" "$TUC_ROOT/action.out" "state"
   assert_eq "$(sed -n '/^Wrong file name/,/^[^ W]/p' "$TUC_ROOT/action.out" | grep -v '^[^ W]' | tr '\n' '|')" \
-    "Wrong file name (Android ignores these files):|  custom 12345678.0: rename it to $OTHER_HASH.0|  custom proxy.pem: rename it to $TEST_HASH.0|" \
+    "Wrong file name (Android ignores these files):|  custom 12345678.0 (TUC Other CA): rename it to $OTHER_HASH.0|  custom proxy.pem (TUC Test Root CA): rename it to $TEST_HASH.0|" \
     "wrong names listed"
   assert_no_grep "$TEST_HASH.0: " "$TUC_ROOT/action.out" "a correctly named cert is not listed"
 }
@@ -140,7 +140,7 @@ test_action_names_a_user_cert_and_a_non_certificate() {
   out=$(run_mod action.sh)
   printf '%s\n' "$out" >"$TUC_ROOT/action.out"
   assert_grep "^  custom junk.txt: is not named <subject_hash_old>.0$" "$TUC_ROOT/action.out" "non-certificate line"
-  assert_grep "^  user 12345678.0: Android looks it up as $TEST_HASH.0$" "$TUC_ROOT/action.out" "user-store line"
+  assert_grep "^  user 12345678.0 (TUC Test Root CA): Android looks it up as $TEST_HASH.0$" "$TUC_ROOT/action.out" "user-store line"
 }
 
 # Custom file names are free text and printed as they are: mksh and dash
@@ -156,9 +156,9 @@ test_action_prints_a_backslash_in_a_file_name() {
   out=$(TUC_CP_FAIL_SRC='certs/m\cn' run_mod action.sh)
   printf '%s\n' "$out" >"$TUC_ROOT/action.out"
   assert_eq "$(sed -n '/^Wrong file name/,/^[^ W]/p' "$TUC_ROOT/action.out" | grep -v '^[^ W]' | sed -n 2p)" \
-    '  custom a\cb.pem: rename it to '"$TEST_HASH"'.0' "wrong-name line"
+    '  custom a\cb.pem (TUC Test Root CA): rename it to '"$TEST_HASH"'.0' "wrong-name line"
   assert_eq "$(sed -n '/^Not in the trust store/,/^[^ N]/p' "$TUC_ROOT/action.out" | grep -v '^[^ N]' | sed -n 2p)" \
-    '  custom m\cn.pem' "missing-certificate line"
+    '  custom m\cn.pem (TUC Other CA)' "missing-certificate line"
 }
 
 # Android 14+ stores a DER user cert as PEM. Under a rule added after the sync
@@ -177,7 +177,7 @@ test_action_names_the_wrong_name_of_a_stored_der_cert() {
   printf '%s\n' "$out" >"$TUC_ROOT/action.out"
   assert_grep "^Status: BLOCKED" "$TUC_ROOT/action.out" "state"
   assert_grep "^User certificates: 0/1 trusted$" "$TUC_ROOT/action.out" "user line"
-  assert_grep "^  user 12345678.0: Android looks it up as $OTHER_HASH.0$" "$TUC_ROOT/action.out" "wrong name listed"
+  assert_grep "^  user 12345678.0 (TUC Other CA): Android looks it up as $OTHER_HASH.0$" "$TUC_ROOT/action.out" "wrong name listed"
 }
 
 # A failed sync names its cause from the log: plain Magisk has no WebUI to
@@ -214,7 +214,7 @@ test_action_names_a_certificate_missing_from_the_store() {
   assert_eq "$rc" 1 "exit code"
   assert_grep "^Status: PARTIAL - not every certificate is in the store$" "$TUC_ROOT/action.out" "state after the failed sync"
   assert_eq "$(sed -n '/^Not in the trust store/,/^[^ N]/p' "$TUC_ROOT/action.out" | grep -v '^[^ N]' | tr '\n' '|')" \
-    "Not in the trust store (apps do not trust these yet):|  user $OTHER_HASH.0|" \
+    "Not in the trust store (apps do not trust these yet):|  user $OTHER_HASH.0 (TUC Other CA)|" \
     "the missing certificate is named"
 }
 
@@ -233,7 +233,7 @@ test_action_names_a_missing_custom_cert_but_no_excluded_one() {
   printf '%s\n' "$out" >"$TUC_ROOT/action.out"
   assert_grep "^Custom certificates: 0/1 trusted, 1 excluded by rule$" "$TUC_ROOT/action.out" "custom line"
   assert_eq "$(sed -n '/^Not in the trust store/,/^[^ N]/p' "$TUC_ROOT/action.out" | grep -v '^[^ N]' | tr '\n' '|')" \
-    "Not in the trust store (apps do not trust these yet):|  custom $OTHER_HASH.0|" \
+    "Not in the trust store (apps do not trust these yet):|  custom $OTHER_HASH.0 (TUC Other CA)|" \
     "only the missing custom certificate is named"
 }
 
@@ -254,8 +254,45 @@ test_action_names_each_cert_excluded_by_rule() {
   assert_grep "^User certificates: 1/1 trusted, 1 excluded by rule$" "$TUC_ROOT/action.out" "user line"
   assert_grep "^Custom certificates: 0/0 trusted, 1 excluded by rule$" "$TUC_ROOT/action.out" "custom line"
   assert_eq "$(sed -n '/^Excluded by rule/,/^[^ E]/p' "$TUC_ROOT/action.out" | grep -v '^[^ E]' | tr '\n' '|')" \
-    "Excluded by rule (kept out of the trust store):|  custom deadbeef.0|  user $OTHER_HASH.0|" \
+    "Excluded by rule (kept out of the trust store):|  custom deadbeef.0 (TUC Test Root CA)|  user $OTHER_HASH.0 (TUC Other CA)|" \
     "the excluded certificates are named"
+}
+
+# Each list names a certificate by its common name too: a file name such as
+# <hash>.0 tells nothing without the WebUI.
+test_action_names_the_subject_of_each_listed_cert() {
+  action_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  mkdir -p "$TUC_DATA/certs"
+  "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/other-ca.pem" "$TUC_DATA/certs/12345678.0"
+  "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/test-ca.pem" "$TUC_DATA/certs/deadbeef.0"
+  printf 'deadbeef\n' >"$TUC_DATA/exclude_hashes"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/other-ca.pem" "$TUC_DATA/certs/$OTHER_HASH.0"
+  out=$(TUC_CP_FAIL_SRC="certs/$OTHER_HASH" run_mod action.sh)
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_grep "^  custom 12345678.0 (TUC Other CA): rename it to $OTHER_HASH.0$" "$TUC_ROOT/action.out" "wrong-name line"
+  assert_eq "$(sed -n '/^Not in the trust store/,/^[^ N]/p' "$TUC_ROOT/action.out" | grep -v '^[^ N]' | sed -n 2p)" \
+    "  custom $OTHER_HASH.0 (TUC Other CA)" "missing-certificate line"
+  assert_eq "$(sed -n '/^Excluded by rule/,/^[^ E]/p' "$TUC_ROOT/action.out" | grep -v '^[^ E]' | sed -n 2p)" \
+    "  custom deadbeef.0 (TUC Test Root CA)" "excluded-certificate line"
+}
+
+# Without a tool to read the common name (no od here) a line is the file
+# name alone, as before.
+test_action_lists_the_file_name_alone_without_a_cn_reader() {
+  action_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  user_cert other-ca.pem "$OTHER_HASH.0"
+  printf 'CMD_OD=\n' >"$TUC_ROOT/hooks.sh"
+  out=$(TUC_CP_FAIL_SRC="cacerts-added/$OTHER_HASH" run_mod action.sh)
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_eq "$(sed -n '/^Not in the trust store/,/^[^ N]/p' "$TUC_ROOT/action.out" | grep -v '^[^ N]' | tr '\n' '|')" \
+    "Not in the trust store (apps do not trust these yet):|  user $OTHER_HASH.0|" \
+    "the file name alone"
 }
 
 # Only this sync's errors count (an older one sits before its separator), and

@@ -60,6 +60,7 @@
 
 ### Fork build after v5.5-ci30
 - The Action button lists each user or custom certificate an exclusion rule keeps out of the trust store, under "Excluded by rule". Before, it gave only the count. It counts them the way `service.sh --status` does.
+- The Action button's certificate lists give each certificate's common name (CN) after its file name, for example `user 87bc3517.0 (Example Root CA)`, so a certificate can be told apart without the WebUI. A byte of the name outside printable ASCII shows as `?`. A certificate without a CN, or a device without `od` or `awk` (or `base64`, for a PEM file), gets the file name alone, as before.
 
 ## v5.4
 

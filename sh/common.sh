@@ -207,10 +207,30 @@ cert_name_ok() {
   return "$_cn_rc"
 }
 
+# cert_cn <file> - prints the first common name (CN) in the subject of a PEM
+# or DER certificate, every byte outside printable ASCII as "?" (a crafted
+# name cannot send terminal escapes). Prints nothing and returns 1 if there is
+# none or a tool is missing.
+cert_cn() {
+  [ -n "$CMD_OD" ] && [ -n "$CMD_AWK" ] && [ -f "$1" ] || return 1
+  if grep -q -- '-----BEGIN' "$1" 2>/dev/null; then
+    [ -n "$CMD_BASE64" ] || return 1
+    _ccn=$(sed -n '/-----BEGIN/,/-----END/p' "$1" 2>/dev/null | grep -v -- '-----' |
+      tr -d '\r' | $CMD_BASE64 -d 2>/dev/null | $CMD_OD -An -v -tx1 2>/dev/null | _cert_subject_esc cn)
+  else
+    _ccn=$($CMD_OD -An -v -tx1 "$1" 2>/dev/null | _cert_subject_esc cn)
+  fi
+  [ -n "$_ccn" ] && printf '%s\n' "$_ccn"
+  _ccn_rc=$?
+  unset _ccn
+  return "$_ccn_rc"
+}
+
 # Reads `od -tx1` output of a DER certificate and prints its subject
 # (the whole DER element) as printf \ooo escapes, or nothing.
+# _cert_subject_esc cn - prints the subject's first CN instead (cert_cn).
 _cert_subject_esc() {
-  $CMD_AWK '
+  $CMD_AWK -v cn="${1:-}" '
     BEGIN { for (i = 0; i < 256; i++) H[sprintf("%02x", i)] = i; n = 0 }
     { for (i = 1; i <= NF; i++) B[n++] = H[$i] }
     function hdr(p,   l, k, j) {
@@ -238,6 +258,34 @@ _cert_subject_esc() {
       hdr(q); if (BAD) exit
       e = C + L
       if (e > n) exit
+      if (cn != "") {
+        # RDN sets, each of attribute sequences: OID, then the value.
+        r = C
+        while (r < e) {
+          if (B[r] != 49) exit
+          hdr(r); if (BAD) exit
+          se = C + L; a = C
+          if (se > e) exit
+          while (a < se) {
+            if (B[a] != 48) exit
+            hdr(a); if (BAD) exit
+            ae = C + L; o = C
+            if (ae > se || B[o] != 6) exit
+            hdr(o); if (BAD) exit
+            v = C + L
+            if (L == 3 && B[C] == 85 && B[C + 1] == 4 && B[C + 2] == 3 && v < ae) {
+              hdr(v); if (BAD || C + L > ae) exit
+              out = ""
+              for (i = C; i < C + L; i++) out = out ((B[i] >= 32 && B[i] <= 126) ? sprintf("%c", B[i]) : "?")
+              if (out != "") print out
+              exit
+            }
+            a = ae
+          }
+          r = se
+        }
+        exit
+      }
       out = ""
       for (i = q; i < e; i++) out = out sprintf("\\%03o", B[i])
       print out
