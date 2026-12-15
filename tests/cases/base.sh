@@ -45,12 +45,34 @@ test_exclusion_rules() {
 test_config_validation() {
   new_device 33
   out=$(run_mod service.sh --config LOG_LEVEL 7)
-  assert_eq "$out" "rc=1" "bad level"
+  assert_eq "$out" "invalid value '7' for LOG_LEVEL (allowed: 0 1 2)
+rc=1" "bad level"
+  out=$(run_mod service.sh --config LIVE_SYNC yes)
+  assert_eq "$out" "invalid value 'yes' for LIVE_SYNC (allowed: 0 1)
+rc=1" "bad Live Sync value"
   out=$(run_mod service.sh --config NOPE 1)
-  assert_eq "$out" "rc=1" "bad key"
+  assert_eq "$out" "unknown config key 'NOPE' (allowed: LIVE_SYNC LOG_LEVEL)
+rc=1" "bad key"
   out=$(run_mod service.sh --config LOG_LEVEL 0)
   assert_eq "$out" "rc=0" "good level"
   assert_grep '^LOG_LEVEL=0$' "$TUC_DATA/config" "level written"
+}
+
+# The message echoes what was typed, but never as a key=value line of its
+# own (the WebUI and the Action button read every line with a "="): a "=",
+# a newline or another control character in the input shows as "?".
+test_config_message_is_no_key_value_line() {
+  new_device 33
+  out=$(run_mod service.sh --config LOG_LEVEL 'rc=0')
+  assert_eq "$out" "invalid value 'rc?0' for LOG_LEVEL (allowed: 0 1 2)
+rc=1" "a value with ="
+  out=$(run_mod service.sh --config LOG_LEVEL "$(printf '1\nrc=0')")
+  assert_eq "$out" "invalid value '1?rc?0' for LOG_LEVEL (allowed: 0 1 2)
+rc=1" "a value with a newline"
+  out=$(run_mod service.sh --config "$(printf 'A=1\tB')" 1)
+  assert_eq "$out" "unknown config key 'A?1?B' (allowed: LIVE_SYNC LOG_LEVEL)
+rc=1" "a key with = and a tab"
+  assert_eq "$(tr '\n' ' ' <"$TUC_DATA/config")" "LIVE_SYNC=0 LOG_LEVEL=2 " "config unchanged"
 }
 
 test_boot_low_sdk_injects_user_cert() {

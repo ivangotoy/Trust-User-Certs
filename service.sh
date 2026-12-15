@@ -447,12 +447,18 @@ cmd_reset_fail() {
   echo "rc=0"
 }
 
+# cfg_shown <text> - typed input for a message line: anything but letters,
+# digits, "." "_" "-" shows as "?", so a "=" or newline in it can never make
+# that line read as a key=value line (the WebUI and action.sh parse those).
+cfg_shown() { printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '?'; }
+
 cmd_config() {
   case "$1" in
     LIVE_SYNC)
       case "$2" in
         0 | 1) ;;
         *)
+          echo "invalid value '$(cfg_shown "$2")' for LIVE_SYNC (allowed: 0 1)"
           echo "rc=1"
           return 1
           ;;
@@ -462,12 +468,14 @@ cmd_config() {
       case "$2" in
         0 | 1 | 2) ;;
         *)
+          echo "invalid value '$(cfg_shown "$2")' for LOG_LEVEL (allowed: 0 1 2)"
           echo "rc=1"
           return 1
           ;;
       esac
       ;;
     *)
+      echo "unknown config key '$(cfg_shown "$1")' (allowed: LIVE_SYNC LOG_LEVEL)"
       echo "rc=1"
       return 1
       ;;
