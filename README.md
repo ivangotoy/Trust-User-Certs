@@ -224,7 +224,7 @@ Certificates matched by a rule are kept out of the system store.
 - `exclude_hashes` - one subject hash per line (the part before `.0`: eight lowercase hex digits; other lines are ignored)
 - `exclude_subjects` - one pattern per line (a grep basic regular expression, so plain text matches as a substring; escape `.`, `*`, `[` and `\` to match them literally), matched against the certificate body (a PEM file is decoded first); only user and custom certificates are scanned
 
-Lines starting with `#` are ignored. Both files ship with a rule for AdGuard's personal intermediate CA, which conflicts when present in the system store. A certificate that is not in the store (or whose file name the store holds with other content, such as the stock certificate it replaced) and matches a current rule is labelled *excluded by rule* (the Action button lists these under "Excluded by rule") and does not count as a failure; one added since the last sync shows as not trusted until it is synced.
+Lines starting with `#` are ignored. Both files ship with a rule for AdGuard's personal intermediate CA, which conflicts when present in the system store. A certificate that is not in the store (or whose file name the store holds with other content, such as the stock certificate it replaced) and matches a current rule is labelled *excluded by rule* (the Action button lists these under "Excluded by rule") and does not count as a failure; at the normal log level the service log names each one a sync keeps out, with the rule (`Excluded by hash: <hash>`, `Excluded by subject '<pattern>': <file>`); one added since the last sync shows as not trusted until it is synced.
 
 ---
 

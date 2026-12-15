@@ -98,3 +98,23 @@ test_subject_rule_does_not_restage_the_pem_copy_of_an_excluded_der_cert() {
   assert_no_file "$TUC_DATA/cert_stage/0000000a.0" "excluded cert not staged"
   assert_eq "$(count "$TUC_DATA/cert_stage")" 2 "stage size"
 }
+
+# At the normal log level the log names what a rule kept out, by hash and by
+# subject rule, on the sync that applied it. --status and --certs, which the
+# WebUI calls on every refresh, add no such line.
+test_rule_exclusions_are_logged_at_the_normal_level() {
+  new_device 34
+  printf 'LIVE_SYNC=0\nLOG_LEVEL=1\n' >"$TUC_DATA/config"
+  user_cert test-ca.pem "$TEST_HASH.0"
+  user_cert other-ca.pem "$OTHER_HASH.0"
+  printf '%s\n' "$OTHER_HASH" >"$TUC_DATA/exclude_hashes"
+  printf 'TUC Test Root\n' >"$TUC_DATA/exclude_subjects"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  assert_grep "^\[INFO\] .* Excluded by hash: $OTHER_HASH$" "$TUC_LOG" "hash rule logged"
+  assert_grep "^\[INFO\] .* Excluded by subject 'TUC Test Root': $TEST_HASH.0$" "$TUC_LOG" "subject rule logged"
+  n=$(grep -c "Excluded by" "$TUC_LOG")
+  run_mod service.sh --status >/dev/null
+  run_mod service.sh --certs >/dev/null
+  assert_eq "$(grep -c "Excluded by" "$TUC_LOG")" "$n" "no exclusion line from --status or --certs"
+}

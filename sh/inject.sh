@@ -191,7 +191,7 @@ remove_conflicting_certs() {
       esac
       if [ -f "$_rc_dir/$_rc_hash.0" ] || [ -n "$(ls "$_rc_dir/$_rc_hash".* 2>/dev/null)" ]; then
         rm -f "$_rc_dir/$_rc_hash".* 2>/dev/null
-        log_debug "Excluded by hash: $_rc_hash"
+        log_info "Excluded by hash: $_rc_hash"
       fi
     done <"$EXCLUDE_HASH_FILE"
   fi
@@ -216,7 +216,7 @@ remove_conflicting_certs() {
       [ "$_rc_src" = "$USER_CERT_DIR" ] && [ -f "$CUSTOM_CERT_DIR/$_rc_base" ] && continue
       if _rc_pat=$(rule_subject_match "$_rc_f"); then
         rm -f "$_rc_dir/$_rc_base" 2>/dev/null
-        log_debug "Excluded by subject '$_rc_pat': $_rc_base"
+        log_info "Excluded by subject '$_rc_pat': $_rc_base"
         # The certificate it shadowed under that name (a stock one, or the
         # user one a custom one replaced) is staged again.
         for _rc_low in "$USER_CERT_DIR" "$_rc_stock"; do
