@@ -115,13 +115,19 @@ exit 1
 EOF
   mkdir -p "$TUC_STUBS/ns"
   # mount --bind <src> <dst> inside a fake namespace: one more mount on <dst>.
+  # TUC_NS_PROPAGATE=<mountinfo files>: the mount shows in those namespaces
+  # too (a peer of this one), also in one handled before.
   cat >"$TUC_STUBS/ns/mount" <<'EOF'
 #!/bin/sh
 printf 'ns-mount %s\n' "$*" >>"$TUC_CALLS"
 [ "$1" = --bind ] || [ "$1 $2" = "-o bind" ] || exit 1
 [ "$1" = --bind ] && shift || shift 2
 [ -d "$1" ] && [ -d "$2" ] || exit 1
-printf '1 1 0:1 / %s rw - tmpfs tmpfs rw\n' "$2" >>"$TUC_NS_MI"
+printf '1 1 0:1 / %s rw - tmpfs tmpfs rw\n' "$2" >>"$TUC_NS_MI" || exit 1
+for f in ${TUC_NS_PROPAGATE:-}; do
+  [ "$f" = "$TUC_NS_MI" ] || printf '1 1 0:1 / %s rw - tmpfs tmpfs rw\n' "$2" >>"$f"
+done
+exit 0
 EOF
   # umount [-l] <dir> inside a fake namespace: like the kernel, only the top
   # mount on <dir> goes; none there is an error.
@@ -228,7 +234,7 @@ new_device() {
   : >"$TUC_CALLS"
   TUC_SDK="${1:-33}"
   export TUC_ROOT TUC_MOUNTS TUC_CALLS TUC_SDK TUC_REAL_CP TUC_REAL_CHMOD TUC_REAL_GREP
-  unset TUC_CP_FAIL_DEST TUC_CP_FAIL_MODE TUC_CP_FAIL_SRC TUC_GREP_FAIL TUC_MOUNT_FAIL TUC_MOUNT_PROPAGATE TUC_BOOT_COMPLETED
+  unset TUC_CP_FAIL_DEST TUC_CP_FAIL_MODE TUC_CP_FAIL_SRC TUC_GREP_FAIL TUC_MOUNT_FAIL TUC_MOUNT_PROPAGATE TUC_NS_PROPAGATE TUC_BOOT_COMPLETED
   "$TUC_REAL_CP" "$TUC_REPO/post-fs-data.sh" "$TUC_REPO/service.sh" "$TUC_REPO/module.prop" "$TUC_MOD/"
   "$TUC_REAL_CP" "$TUC_REPO/sh/inject.sh" "$TUC_MOD/sh/"
   cat >"$TUC_MOD/sh/common.sh" <<EOF
