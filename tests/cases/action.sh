@@ -77,6 +77,8 @@ test_action_reports_custom_certs_and_a_wrong_name() {
   assert_grep "^Status: PARTIAL - 1 certificate(s) with a wrong file name$" "$TUC_ROOT/action.out" "state"
   assert_grep "^Store: 4 certificates (system)$" "$TUC_ROOT/action.out" "store line"
   assert_grep "^Custom certificates: 0/1 trusted$" "$TUC_ROOT/action.out" "custom line"
+  # In the store under a wrong name: not one that is missing from it.
+  assert_no_grep "^Not in the trust store" "$TUC_ROOT/action.out" "no missing-certificate list"
 }
 
 # The manager may run it as `cd <module dir> && sh ./action.sh`. The sync it
@@ -177,6 +179,25 @@ test_action_names_a_certificate_missing_from_the_store() {
   assert_eq "$(sed -n '/^Not in the trust store/,/^[^ N]/p' "$TUC_ROOT/action.out" | grep -v '^[^ N]' | tr '\n' '|')" \
     "Not in the trust store (apps do not trust these yet):|  user $OTHER_HASH.0|" \
     "the missing certificate is named"
+}
+
+# The list counts as --status does: a custom certificate is named as custom,
+# and one a rule excludes is no missing one.
+test_action_names_a_missing_custom_cert_but_no_excluded_one() {
+  action_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  mkdir -p "$TUC_DATA/certs"
+  "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/test-ca.pem" "$TUC_DATA/certs/deadbeef.0"
+  printf 'deadbeef\n' >"$TUC_DATA/exclude_hashes"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  "$TUC_REAL_CP" "$TUC_REPO/tests/fixtures/other-ca.pem" "$TUC_DATA/certs/$OTHER_HASH.0"
+  out=$(TUC_CP_FAIL_SRC="certs/$OTHER_HASH" run_mod action.sh)
+  printf '%s\n' "$out" >"$TUC_ROOT/action.out"
+  assert_grep "^Custom certificates: 0/1 trusted, 1 excluded by rule$" "$TUC_ROOT/action.out" "custom line"
+  assert_eq "$(sed -n '/^Not in the trust store/,/^[^ N]/p' "$TUC_ROOT/action.out" | grep -v '^[^ N]' | tr '\n' '|')" \
+    "Not in the trust store (apps do not trust these yet):|  custom $OTHER_HASH.0|" \
+    "only the missing custom certificate is named"
 }
 
 # Only this sync's errors count (an older one sits before its separator), and
@@ -294,11 +315,14 @@ test_action_reports_every_state() {
   # The status is read after the sync, which injects when nothing is: a mount
   # that fails keeps the store as it is.
   action_device 33
+  user_cert test-ca.pem "$TEST_HASH.0"
   printf '%s\n' 'mount() { return 1; }' >"$TUC_ROOT/hooks.sh"
   out=$(run_mod action.sh)
   rm -f "$TUC_ROOT/hooks.sh"
   printf '%s\n' "$out" >"$TUC_ROOT/action.out"
   assert_grep "^Status: NOT WORKING - the trust store is not overlaid$" "$TUC_ROOT/action.out" "nothing injected"
+  # The list belongs to PARTIAL: with no overlay every certificate is out.
+  assert_no_grep "^Not in the trust store" "$TUC_ROOT/action.out" "nothing injected: no missing-certificate list"
 
   action_device 33
   run_mod post-fs-data.sh
