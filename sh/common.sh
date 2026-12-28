@@ -910,6 +910,9 @@ write_fail_count() {
   # empty or partial file, which read_fail_count takes as 0 (guard cleared).
   _wf_tmp="$FAIL_FILE.tmp.$$"
   if printf '%s\n' "$1" >"$_wf_tmp" 2>/dev/null && mv -f "$_wf_tmp" "$FAIL_FILE" 2>/dev/null; then
+    # Or a crash right after this loses the count. Not fsync: Android 7 to 9
+    # have none, and under fsync_mode=nobarrier it may not outlast a power cut.
+    sync 2>/dev/null
     unset _wf_tmp
     return 0
   fi
