@@ -343,39 +343,17 @@ copy_custom_certs() {
     fi
     cp -f "$_cc_f" "$_cc_dst"/ 2>/dev/null
   done
+  # After the copies: <hash>.0 can come later in the list than <hash>.10.
+  # cert_gap first: it starts no program and is false for every normal name,
+  # cert_name_ok computes the subject hash again (this runs at every sync).
+  for _cc_f in "$CUSTOM_CERT_DIR"/*; do
+    [ -f "$_cc_f" ] && _cc_hash=$(cert_gap "$_cc_f" "$_cc_dst") && cert_name_ok "$_cc_f" || continue
+    _cc_base="${_cc_f##*/}"
+    log_warn "Custom cert '$_cc_base' has a number Android never reaches - rename it to ${_cc_base%.*}.$_cc_hash"
+  done
 
   log_debug "Custom certs staged from $CUSTOM_CERT_DIR"
   unset _cc_dst _cc_f _cc_base _cc_hash
-  return 0
-}
-
-# warn_custom_gaps <stage> - names the number a custom certificate needs that
-# Android never reaches. After the exclusion rules, which can take the
-# certificate before it out of the stage, or this one itself.
-# cert_gap first: it starts no program and is false for every normal name,
-# cert_name_ok computes the subject hash again (this runs at every sync).
-warn_custom_gaps() {
-  for _cc_f in "$CUSTOM_CERT_DIR"/*; do
-    [ -f "$_cc_f" ] && _cc_n=$(cert_gap "$_cc_f" "$1") &&
-      ! cert_is_excluded "$_cc_f" "$1" && cert_name_ok "$_cc_f" || continue
-    _cc_base="${_cc_f##*/}"
-    log_warn "Custom cert '$_cc_base' has a number Android never reaches - rename it to ${_cc_base%.*}.$_cc_n"
-  done
-  unset _cc_f _cc_n _cc_base
-  return 0
-}
-
-# marks_staged - true if every mark of the user dir has a file of its name in
-# the stage: itself, or the stock or custom certificate that goes before it.
-# Prints the first that has none. sizes_match leaves the marks out.
-marks_staged() {
-  for _ms_f in "$USER_CERT_DIR"/*; do
-    user_mark "$_ms_f" && [ ! -L "$_ms_f" ] && [ ! -f "$CERT_STAGE/${_ms_f##*/}" ] || continue
-    printf '%s\n' "${_ms_f##*/}"
-    unset _ms_f
-    return 1
-  done
-  unset _ms_f
   return 0
 }
 
@@ -434,7 +412,7 @@ stage_certs() {
     unset _sc_src
     return 1
   fi
-  if ! _sc_bad=$(sizes_match "$CERT_STAGE" "$_sc_src" "$USER_CERT_DIR" "$CUSTOM_CERT_DIR" && marks_staged); then
+  if ! _sc_bad=$(sizes_match "$CERT_STAGE" "$_sc_src" "$USER_CERT_DIR" "$CUSTOM_CERT_DIR"); then
     log_error "Staging failed: $(printf '%s\n' "$_sc_bad" | head -n 1) was not copied whole (is /data full?)"
     rm -rf "$CERT_STAGE" 2>/dev/null
     unset _sc_src _sc_bad
@@ -448,7 +426,6 @@ stage_certs() {
     return 1
   fi
   unset _sc_src
-  warn_custom_gaps "$CERT_STAGE"
 
   if ! stage_pem; then
     rm -rf "$CERT_STAGE" 2>/dev/null
