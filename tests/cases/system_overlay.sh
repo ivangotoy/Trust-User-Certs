@@ -126,3 +126,22 @@ test_android13_store_has_one_tmpfs() {
   assert_grep "^tmpfs $TUC_SYS " "$TUC_MOUNTS" "a tmpfs"
   assert_no_grep " $TUC_APEX " "$TUC_MOUNTS" "nothing on the APEX path"
 }
+
+# A sync that mounts the overlay a running system_server lacks puts it on the
+# /system store too, once, and leaves the mounts of the others as they are.
+test_android14_sync_heals_the_system_store_too() {
+  new_device 34
+  sysov_proc 1 0 /system/bin/init
+  sysov_proc 3052 1 zygote64
+  sysov_proc 4022 3052 system_server
+  user_cert test-ca.pem "$TEST_HASH.0"
+  run_mod post-fs-data.sh
+  run_mod service.sh
+  : >"$TUC_ROOT/proc/4022/mountinfo"
+  assert_eq "$(run_mod service.sh --sync)" "rc=0" "sync"
+  for p in 1 3052 4022; do
+    for d in "$TUC_APEX" "$TUC_SYS"; do
+      assert_eq "$(grep -c " $d " "$TUC_ROOT/proc/$p/mountinfo")" 1 "mounts on ${d#"$TUC_ROOT"} in pid $p"
+    done
+  done
+}

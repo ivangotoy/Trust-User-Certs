@@ -165,17 +165,18 @@ else
       store=$(trust_store_dir)
       echo "Wrong file name (Android ignores these files):"
       for f in "$CUSTOM_CERT_DIR"/* "$USER_CERT_DIR"/*; do
-        [ -f "$f" ] && [ -f "$store/${f##*/}" ] || continue
+        [ -f "$f" ] && ! user_mark "$f" && [ -f "$store/${f##*/}" ] || continue
         cert_is_excluded "$f" "$store" && continue
-        cert_name_ok "$f" && continue
+        gap=""
+        if cert_name_ok "$f"; then gap=$(cert_gap "$f" "$store") || continue; fi
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
         h=$(cert_name_hash "$f")
         if [ -z "$h" ]; then
           printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): is not named <subject_hash_old>.0"
         elif [ "$src" = custom ]; then
-          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): rename it to $h.0"
+          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): rename it to $h.${gap:-0}"
         else
-          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): Android looks it up as $h.0"
+          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): Android looks it up as $h.${gap:-0}"
         fi
       done
     )
@@ -192,7 +193,7 @@ else
       store=$(trust_store_dir)
       echo "Not in the trust store (apps do not trust these yet):"
       for f in "$CUSTOM_CERT_DIR"/* "$USER_CERT_DIR"/*; do
-        [ -f "$f" ] && [ ! -f "$store/${f##*/}" ] || continue
+        [ -f "$f" ] && ! user_mark "$f" && [ ! -f "$store/${f##*/}" ] || continue
         cert_is_excluded "$f" "$store" && continue
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
         printf '%s\n' "  $src ${f##*/}$(cn_of "$f")"
@@ -209,7 +210,7 @@ else
       store=$(trust_store_dir)
       echo "Excluded by rule (kept out of the trust store):"
       for f in "$CUSTOM_CERT_DIR"/* "$USER_CERT_DIR"/*; do
-        [ -f "$f" ] || continue
+        [ -f "$f" ] && ! user_mark "$f" || continue
         cert_is_excluded "$f" "$store" || continue
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
         printf '%s\n' "  $src ${f##*/}$(cn_of "$f")"
