@@ -2,7 +2,7 @@
 # shellcheck shell=ash disable=SC3043
 #
 # common.sh - paths, logging, locking, config/stats and permission helpers.
-# Sourced by post-fs-data.sh, service.sh and sh/inject.sh.
+# Sourced by post-fs-data.sh, service.sh and action.sh.
 #
 # Strictly POSIX sh: no `local` outside functions, no bashisms, no `expr`.
 

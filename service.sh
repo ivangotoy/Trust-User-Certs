@@ -2,8 +2,9 @@
 # shellcheck shell=ash disable=SC1091,SC3043
 #
 # service.sh - late_start boot flow, the Live Sync watcher, and every command
-# the WebUI calls. All commands print machine-readable "key=value" lines so the
-# UI needs exactly one root call per refresh instead of a dozen.
+# the WebUI calls. Most commands print machine-readable "key=value" lines so the
+# UI needs exactly one root call per refresh instead of a dozen; --certs prints
+# one line per certificate, --log and --help plain text.
 #
 # Usage: service.sh --help (the list is in usage() below).
 
@@ -633,9 +634,6 @@ cmd_status() {
   unset _store _users _trusted _excluded _badname _wstate _f _ip _ia _cust _ctrusted _cexcluded _cbadname
 }
 
-# Emits: <name>|<source>|<trusted 0/1/x/g<n>>|<base64 of the file (PEM or DER)>
-# x = excluded by a rule; g<n> = in the store, but Android stops at the missing
-# <hash>.<n> before it gets to this file.
 # certs_id <store> - changes whenever --certs could print something else: the
 # certificates, the store or the exclusion rules changed. The WebUI reads the
 # cards again only then. Empty without md5sum (it then reads them every time).
@@ -654,6 +652,9 @@ certs_id() {
   unset _ci
 }
 
+# Emits: <name>|<source>|<trusted 0/1/x/g<n>>|<base64 of the file (PEM or DER)>
+# x = excluded by a rule; g<n> = in the store, but Android stops at the missing
+# <hash>.<n> before it gets to this file.
 # At most CERTS_MAX per source; the rest is reported as "+more|<source>|<n>".
 CERTS_MAX=40
 cmd_certs() {

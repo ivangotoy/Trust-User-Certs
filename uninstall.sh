@@ -28,7 +28,7 @@ if tuc_is "$PID" "inotifyd" && tuc_is "$PID" "/data/misc/user/0"; then
   kill "$PID" 2>/dev/null
 fi
 
-# Unmount any overlay still there. At a normal boot that removes the module
+# Unmount the overlay on these two paths. At a normal boot that removes the module
 # nothing has mounted it yet, but a late load repeated in the same session or
 # a manager that runs this script at once can find it mounted.
 umount /apex/com.android.conscrypt/cacerts 2>/dev/null

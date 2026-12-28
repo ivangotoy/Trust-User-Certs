@@ -263,7 +263,7 @@
   <p>Because the set is always rebuilt from the stock snapshot, a certificate you remove disappears from the system store too.</p>
 
   <h3>Android 14 and newer</h3>
-  <p>The trust store lives in the Conscrypt APEX (<code>/apex/com.android.conscrypt/cacerts</code>). It cannot be mounted over this early in boot, so <code>post-fs-data.sh</code> only marks the work as deferred; <code>service.sh</code> waits for zygote, then bind-mounts the merged set over the APEX path and into the mount namespaces of init, zygote and every app already running with <code>nsenter</code>. Zygote is found by its command line, since on some ROMs its process name is <code>main</code>.</p>
+  <p>The trust store lives in the Conscrypt APEX (<code>/apex/com.android.conscrypt/cacerts</code>). It cannot be mounted over this early in boot, so <code>post-fs-data.sh</code> only marks the work as deferred; <code>service.sh</code> waits for zygote, then bind-mounts the merged set over the APEX path and <code>/system/etc/security/cacerts</code>, also in the mount namespaces of init, zygote and every app already running with <code>nsenter</code>. Zygote is found by its command line, since on some ROMs its process name is <code>main</code>.</p>
 
   <h3>Android 13 and older</h3>
   <p>A tmpfs holding the merged set is mounted over <code>/system/etc/security/cacerts</code> at <code>post-fs-data</code>, before any app starts.</p>
@@ -302,7 +302,7 @@
   <p>When the watcher starts - at boot or when you turn Live Sync on - it compares your certificates with the ones the system store was last built from, and syncs once if they differ.</p>
 
   <h3>Turned off</h3>
-  <p>With Live Sync off, certificates are still injected at every boot; changes just wait until you turn Live Sync on, press <strong>Force Inject</strong> or reboot. A certificate removed meanwhile stays trusted until then.</p>
+  <p>With Live Sync off, certificates are still injected at every boot; changes just wait until you turn Live Sync on, press <strong>Force Sync</strong> or <strong>Force Inject</strong>, or reboot. A certificate removed meanwhile stays trusted until then.</p>
 </div>
 
 <!-- 6 -->
@@ -311,7 +311,7 @@
   <p>Mounting over the trust store happens early in boot, so a failure must never leave the phone stuck in a boot loop.</p>
   <ul>
     <li>Every boot increments a fail counter in <code>post-fs-data</code>.</li>
-    <li>The counter is reset only once Android reports <code>sys.boot_completed</code> - a boot that really finished.</li>
+    <li>At boot the counter is reset only once Android reports <code>sys.boot_completed</code> - a boot that really finished. Installing or updating the module resets it too.</li>
     <li>After <strong>3</strong> boots that did not finish, injection is disabled and the status shows <strong>BLOCKED</strong>. The phone boots with the stock trust store, and it stays blocked until you reset it: Live Sync and Force Sync do not inject meanwhile, only <strong>Force Inject</strong> does (and lifts the guard when it succeeds).</li>
   </ul>
   <p>Once you have found the cause, press <strong>Reset Fail Counter</strong> and reboot.</p>
@@ -344,7 +344,7 @@
   <p>The chips show the number of certificates in the live store, trusted user certificates, trusted custom certificates (when you have any) and the fail counter. An <code>+1x</code> suffix counts certificates dropped by an exclusion rule.</p>
 
   <h3>Certificates</h3>
-  <p>Every user and custom certificate with its subject, issuer, validity, serial, file format (PEM or DER), source and whether it actually reached the system store. A file whose name does not match its subject hash is tagged <strong>wrong file name</strong> and shows the name Android needs.</p>
+  <p>Every user and custom certificate with its subject, issuer, validity, serial, file format (PEM or DER), source and whether it actually reached the system store. A file whose name does not match its subject hash, or whose number follows a missing one (<code>.1</code> without <code>.0</code>), is tagged <strong>wrong file name</strong> and shows the name Android needs.</p>
 
   <h3>Live Sync</h3>
   <p>One tap starts or stops the watcher. The card shows the mode (<em>event-driven</em> or <em>polling</em>), the PID, how many syncs ran and when the last one was.</p>
@@ -356,10 +356,10 @@
     <tr><td>Force Sync</td><td>one Live Sync pass (skipped while BLOCKED); also restarts the watcher if Live Sync is on but the watcher is gone</td></tr>
     <tr><td>Reset Fail Counter</td><td>clears the boot-loop guard</td></tr>
   </table></div>
-  <p>The <b>Action</b> button on the module's card in the root manager (Magisk v28+, KernelSU, APatch) shows the same status in text, names each certificate with a wrong file name and the name it needs, and runs one Force Sync. It never runs Force Inject, so it cannot lift the boot-loop guard. On plain Magisk it is the module's only button.</p>
+  <p>The <b>Action</b> button on the module's card in the root manager (Magisk v28+, KernelSU, APatch) runs one Force Sync (a failed one prints the first errors it logged), then shows the same status in text and names each certificate with a wrong file name and the name it needs, each one that is not in the trust store and each one an exclusion rule keeps out. It never runs Force Inject, so it cannot lift the boot-loop guard. On plain Magisk it is the module's only button.</p>
 
   <h3>Log</h3>
-  <p>Filterable by INFO / WARN / ERR / DBG. Log level <code>0</code> records errors only, <code>1</code> is normal, <code>2</code> adds debug detail.</p>
+  <p>Filterable by INFO / WARN / ERR / DBG. Log level <code>0</code> records errors only (and a change of the level itself), <code>1</code> is normal, <code>2</code> adds debug detail.</p>
 </div>
 
 <!-- 9 -->
@@ -434,7 +434,7 @@
   <pre class="file">/data/adb/modules/trust-user-certs/
 ├── post-fs-data.sh    <span class="cm">early boot: inject (≤13) or defer (≥14)</span>
 ├── service.sh         <span class="cm">boot flow, Live Sync, command interface</span>
-├── action.sh          <span class="cm">Action button: status, then one sync</span>
+├── action.sh          <span class="cm">Action button: one sync, then status</span>
 ├── sh/common.sh       <span class="cm">paths, logging, locks, tools</span>
 ├── sh/inject.sh       <span class="cm">staging, mounting, verification</span>
 ├── customize.sh       <span class="cm">installer</span>

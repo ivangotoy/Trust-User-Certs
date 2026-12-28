@@ -85,7 +85,6 @@ for f in "$1"/* "$1"/.[!.]*; do [ -e "$f" ] && rm -rf "$f"; done
 for f in "$TUC_ROOT/.under/$n"/* "$TUC_ROOT/.under/$n"/.[!.]*; do [ -e "$f" ] && mv "$f" "$1/"; done
 exit 0
 EOF
-  # Tools that must never act on the host: log and succeed.
   # nsenter --mount=<fake proc>/<pid>/ns/mnt -- <command>: logs, then runs
   # <command> "in" that fake namespace: its mountinfo file stands for
   # /proc/self/mountinfo and the mount / umount found first on PATH act on
@@ -140,6 +139,7 @@ n=$("$TUC_REAL_GREP" -n -F " $1 " "$TUC_NS_MI" 2>/dev/null | tail -n 1)
 sed "${n%%:*}d" "$TUC_NS_MI" >"$TUC_NS_MI.n"; cat "$TUC_NS_MI.n" >"$TUC_NS_MI"; rm -f "$TUC_NS_MI.n"
 EOF
   "$TUC_REAL_CHMOD" 755 "$TUC_STUBS/ns/mount" "$TUC_STUBS/ns/umount"
+  # Tools that must never act on the host: log and succeed.
   for t in chcon chown restorecon pgrep pkill; do
     printf '#!/bin/sh\nprintf "%s %%s\\n" "$*" >>"$TUC_CALLS"\nexit 0\n' "$t" >"$TUC_STUBS/$t"
   done

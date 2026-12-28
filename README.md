@@ -25,7 +25,7 @@ Install and remove certificates the normal way in Android Settings; with Live Sy
 - **Custom certificates** - a root-only drop-in directory, watched by Live Sync
 - **Web UI** - status, certificate list, Live Sync toggle, log level, actions, a filterable log and a built-in **help page**
 - **Action button** - in the root manager's module list (Magisk v28+, KernelSU, APatch): runs one sync (a failed one prints the first errors it logged, or that another sync was still running; while the bootloop guard is active it prints the `service.sh --reset-fail` command that lifts it), then shows the status that sync left (naming, by file name and common name, each certificate with a wrong file name and the name it needs, each one that is not in the trust store, and each one an exclusion rule keeps out), also where there is no WebUI
-- **Bootloop protection** - the fail counter is cleared only after `sys.boot_completed`, so it reflects an actual survived boot
+- **Bootloop protection** - at boot the fail counter is cleared only after `sys.boot_completed`, so it reflects an actual survived boot; Force Inject, Reset Fail Counter and installing or updating the module clear it too
 - **Configurable exclusion rules** - by subject hash or by a substring of the certificate body (ships with an AdGuard rule)
 - **No unchecked dependencies** - `nsenter`, `setsid`, `nohup`, `pgrep`, `pkill`, `stat`, `base64`, `mkfifo`, `od`, `awk` and `md5sum` are resolved at runtime with a busybox fallback and, where possible, a pure-shell implementation
 
@@ -33,10 +33,10 @@ Install and remove certificates the normal way in Android Settings; with Live Sy
 
 ## Requirements
 
-- KernelSU, SukiSU-Ultra, APatch or Magisk
+- KernelSU, SukiSU Nova (formerly SukiSU-Ultra), APatch or Magisk
 - Android 7+ (SDK 24+)
 - A busybox with `inotifyd` for event-driven Live Sync - every current Magisk, KernelSU, SukiSU and APatch busybox has one. Without it Live Sync polls every 30 s
-- **The WebUI needs a root manager that provides the `ksu` JavaScript bridge** - KernelSU, SukiSU, APatch or MMRL. Plain Magisk has no built-in WebUI; the module itself works there, but the interface is only reachable through MMRL or KsuWebUIStandalone. The module's **Action** button (Magisk v28+) runs one sync and shows the status without it.
+- **The WebUI needs a root manager that provides the `ksu` JavaScript bridge** - KernelSU, SukiSU, APatch or MMRL. Plain Magisk has no built-in WebUI; the module itself works there, but the interface is only reachable through MMRL or KsuWebUIStandalone (the original project is archived; [KOWX712](https://github.com/KOWX712/KsuWebUIStandalone) continues it). The module's **Action** button (Magisk v28+) runs one sync and shows the status without it.
 
 Zygisk is **not** required. The module enters the zygote mount namespaces itself with `nsenter`.
 
@@ -193,7 +193,7 @@ PIDs from a file are never trusted on their own: a process counts as the watcher
 
 ## Custom certificates
 
-Put certificates in `/data/adb/trust-user-certs/certs/`. Live Sync picks them up within seconds (with Live Sync off: **Force Inject**). They appear in Settings under **System**.
+Put certificates in `/data/adb/trust-user-certs/certs/`. Live Sync picks them up within seconds (with Live Sync off: **Force Sync** or **Force Inject**). They appear in Settings under **System**.
 
 Files **must** be named `<subject_hash_old>.0` - that is how Android looks certificates up in the trust store. A file with any other name is copied but ignored by the platform. PEM and DER both work, so an export from a proxy app such as HttpCanary can be copied in as it is.
 
@@ -300,7 +300,7 @@ The root manager did not provide a working `ksu` JavaScript bridge. Open the mod
 
 ## Uninstalling
 
-Removing the module takes effect at the next reboot: the root manager removes it early in that boot (its post-fs-data stage, before the module boot scripts run), so the overlay is never mounted again and apps see the stock trust store. In a late-load root mode the system is already running at that point, and a late load repeated in the same session can find the overlay still mounted. `uninstall.sh` runs at that point; it stops anything left of Live Sync, unmounts any overlay still there and deletes `/data/adb/trust-user-certs`, **including any custom certificates**. Your user certificates in Android Settings are untouched, and so are the files in the pre-v3 `/data/local/tmp/cert` (an empty one is removed).
+Removing the module takes effect at the next reboot: the root manager removes it early in that boot (its post-fs-data stage, before the module boot scripts run), so the overlay is never mounted again and apps see the stock trust store. In a late-load root mode the system is already running at that point, and a late load repeated in the same session can find the overlay still mounted. `uninstall.sh` runs at that point; it stops anything left of Live Sync, unmounts the overlay where it is still on `/apex/com.android.conscrypt/cacerts` or `/system/etc/security/cacerts` and deletes `/data/adb/trust-user-certs`, **including any custom certificates**. Your user certificates in Android Settings are untouched, and so are the files in the pre-v3 `/data/local/tmp/cert` (an empty one is removed).
 
 ---
 
@@ -326,7 +326,7 @@ Hardening fixes (bootloop guard, safe staging, locking) and the test suite by [I
 
 ## Notes
 
-- Built and tested against the Poco F6 Pro SukiSU kernel setup and SukiSU Ultra Manager used in this repository: [GKI KernelSU SUSFS](https://github.com/nikakvo/GKI_KernelSU_SUSFS) and [Xiaomi.eu ROM](https://xiaomi.eu/community/)
+- Built and tested against the Poco F6 Pro SukiSU kernel setup and SukiSU Ultra Manager used in this repository: [GKI Kernel SukiSU](https://github.com/nikakvo/GKI_Kernel_SukiSU) and [Xiaomi.eu ROM](https://xiaomi.eu/community/)
 - Other modules by the same author: [developer-option-persist](https://github.com/nikakvo/developer-option-persist), [dnscrypt-proxy-android-arm64-only](https://github.com/nikakvo/dnscrypt-proxy-android-arm64-only)
 
 ---
