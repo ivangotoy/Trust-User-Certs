@@ -165,7 +165,7 @@ else
       store=$(trust_store_dir)
       echo "Wrong file name (Android ignores these files):"
       for f in "$CUSTOM_CERT_DIR"/* "$USER_CERT_DIR"/*; do
-        [ -f "$f" ] && ! user_mark "$f" && [ -f "$store/${f##*/}" ] || continue
+        [ -f "$f" ] && ! user_mark "$f" && cert_in "$f" "$store" || continue
         cert_is_excluded "$f" "$store" && continue
         gap=""
         if cert_name_ok "$f"; then gap=$(cert_gap "$f" "$store") || continue; fi
@@ -193,7 +193,7 @@ else
       store=$(trust_store_dir)
       echo "Not in the trust store (apps do not trust these yet):"
       for f in "$CUSTOM_CERT_DIR"/* "$USER_CERT_DIR"/*; do
-        [ -f "$f" ] && ! user_mark "$f" && [ ! -f "$store/${f##*/}" ] || continue
+        [ -f "$f" ] && ! user_mark "$f" && ! cert_in "$f" "$store" || continue
         cert_is_excluded "$f" "$store" && continue
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
         printf '%s\n' "  $src ${f##*/}$(cn_of "$f")"

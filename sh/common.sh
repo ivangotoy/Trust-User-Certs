@@ -139,6 +139,38 @@ CMD_OD=$(resolve_cmd od)
 CMD_AWK=$(resolve_cmd awk)
 CMD_MD5SUM=$(resolve_cmd md5sum)
 
+# pem_cert <file> - prints the first certificate block of a PEM file, from the
+# first "-" of its BEGIN line to its END line, and nothing else: no private
+# key, no text, no further certificate. Prints nothing if there is none.
+PEM_CERT='\(X509 \)\{0,1\}\(TRUSTED \)\{0,1\}CERTIFICATE-----'
+pem_cert() {
+  # Another BEGIN before the END: that block was cut short, start again. The
+  # END comes first, as a BEGIN can be glued to it (files joined without a
+  # line end). The rest is read to its end: with q, GNU sed adds a line end
+  # to a last line that has none.
+  sed -n ":s
+s/.*-----BEGIN /-----BEGIN /
+/^-----BEGIN $PEM_CERT/!d
+:a
+/-----END $PEM_CERT/{
+s/\(-----END $PEM_CERT$CR*\).*/\1/p
+:e
+n
+be
+}
+/\n.*-----BEGIN /bs
+N
+ba" "$1" 2>/dev/null
+}
+
+# key_only <file> - a file with a private key and no certificate: it never
+# goes into the store, which every app can read.
+key_only() { grep -q -- '-----.*PRIVATE KEY' "$1" 2>/dev/null && [ -z "$(pem_cert "$1")" ]; }
+
+# cert_in <file> <dir> - the stage or store <dir> has a file of that name. For
+# a key_only file that is another certificate, such as the stock one.
+cert_in() { [ -f "$2/${1##*/}" ] && ! key_only "$1"; }
+
 # cert_name_hash <file> - prints the OpenSSL subject_hash_old of a PEM or DER
 # certificate (the <hash> Android expects in the file name <hash>.<n>): the
 # first 4 bytes of MD5 over the DER subject, little-endian. Prints nothing and
@@ -148,7 +180,7 @@ cert_name_hash() {
   [ -f "$1" ] || return 1
   if grep -q -- '-----BEGIN' "$1" 2>/dev/null; then
     [ -n "$CMD_BASE64" ] || return 1
-    _ch_esc=$(sed -n '/-----BEGIN/,/-----END/p' "$1" 2>/dev/null | grep -v -- '-----' |
+    _ch_esc=$(pem_cert "$1" | grep -v -- '-----' |
       tr -d '\r' | $CMD_BASE64 -d 2>/dev/null | $CMD_OD -An -v -tx1 2>/dev/null | _cert_subject_esc)
   else
     _ch_esc=$($CMD_OD -An -v -tx1 "$1" 2>/dev/null | _cert_subject_esc)
@@ -218,7 +250,7 @@ cert_cn() {
   [ -n "$CMD_OD" ] && [ -n "$CMD_AWK" ] && [ -f "$1" ] || return 1
   if grep -q -- '-----BEGIN' "$1" 2>/dev/null; then
     [ -n "$CMD_BASE64" ] || return 1
-    _ccn=$(sed -n '/-----BEGIN/,/-----END/p' "$1" 2>/dev/null | grep -v -- '-----' |
+    _ccn=$(pem_cert "$1" | grep -v -- '-----' |
       tr -d '\r' | $CMD_BASE64 -d 2>/dev/null | $CMD_OD -An -v -tx1 2>/dev/null | _cert_subject_esc cn)
   else
     _ccn=$($CMD_OD -An -v -tx1 "$1" 2>/dev/null | _cert_subject_esc cn)

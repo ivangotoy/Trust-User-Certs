@@ -566,7 +566,7 @@ status_count() {
       _st_excluded=$((_st_excluded + 1))
       continue
     fi
-    [ -f "$2/${_st_f##*/}" ] || continue
+    cert_in "$_st_f" "$2" || continue
     if cert_name_ok "$_st_f" && ! cert_gap "$_st_f" "$2" >/dev/null; then
       _st_trusted=$((_st_trusted + 1))
     else
@@ -680,7 +680,7 @@ cmd_certs() {
       _base="${_f##*/}"
       if cert_is_excluded "$_f" "$_store"; then
         _t=x
-      elif [ -f "$_store/$_base" ]; then
+      elif cert_in "$_f" "$_store"; then
         if _t=$(cert_gap "$_f" "$_store"); then _t="g$_t"; else _t=1; fi
       else
         _t=0
