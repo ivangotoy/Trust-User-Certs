@@ -131,7 +131,7 @@ Verify OK - 151 certs live, 1/1 user certs trusted, 1/1 custom certs trusted
 
 ### Live Sync
 
-`service.sh` runs a watcher built on busybox `inotifyd`, which writes kernel events into a FIFO the watcher reads with the shell's builtin `read`. Idle cost: two sleeping processes, no CPU, nothing spawned.
+`service.sh` runs a watcher built on busybox `inotifyd`, which writes kernel events into a FIFO the watcher reads with the shell's builtin `read`. Idle cost: two sleeping processes; at its check every 60 seconds the watcher also reads the log level from the config, which starts two short programs.
 
 Watched:
 
@@ -195,7 +195,7 @@ PIDs from a file are never trusted on their own: a process counts as the watcher
 
 Put certificates in `/data/adb/trust-user-certs/certs/`. Live Sync picks them up within seconds (with Live Sync off: **Force Sync** or **Force Inject**). They appear in Settings under **System**.
 
-Files **must** be named `<subject_hash_old>.0` - that is how Android looks certificates up in the trust store. A file with any other name is copied but ignored by the platform. PEM and DER both work, so an export from a proxy app such as HttpCanary can be copied in as it is.
+Files **must** be named `<subject_hash_old>.<number>` - that is how Android looks certificates up in the trust store. The number is `0`, unless the store already has a certificate with the same hash (see below). A file with any other name is copied but ignored by the platform. PEM and DER both work, so an export from a proxy app such as HttpCanary can be copied in as it is.
 
 The numbers must have no gap: Android looks for `.0`, then `.1` and so on, and stops at the first one missing. Use `.1` only when a `.0` with the same hash exists.
 

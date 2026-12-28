@@ -4,7 +4,8 @@
 # service.sh - late_start boot flow, the Live Sync watcher, and every command
 # the WebUI calls. Most commands print machine-readable "key=value" lines so the
 # UI needs exactly one root call per refresh instead of a dozen; --certs prints
-# one line per certificate, --log and --help plain text.
+# one line per certificate, at most CERTS_MAX per source and the rest as one
+# "+more" line, --log and --help plain text.
 #
 # Usage: service.sh --help (the list is in usage() below).
 
@@ -61,10 +62,12 @@ watcher_shutdown() {
 }
 
 # ── Event engine: busybox inotifyd -> FIFO on fd 3 -> builtin read ────────────
-# Idle cost is one sleeping inotifyd and one shell blocked in read(2); nothing
-# is spawned until an event arrives or the WATCH_TICK health check runs.
+# Idle cost is one sleeping inotifyd and one shell blocked in read(2). Without
+# an event only the check every WATCH_TICK seconds spawns anything: the two
+# short programs that read the log level from the config.
 EV_PID=0
 POLL_SLEEP_PID=0
+DLS_BUSY=0     # 1: the last sync was skipped for a held lock (do_live_sync)
 WATCH_MISSED=0 # 1: the certificates changed while no watcher ran
 
 ev_stop_inotifyd() {
@@ -210,7 +213,9 @@ ev_loop() {
       ev_start_inotifyd
     fi
 
-    if [ "$_pending" = 1 ]; then
+    # A sync skipped for a held lock is still owed. It waits for the next
+    # WATCH_TICK, not for the debounce, so a long holder is not asked in a loop.
+    if [ "$_pending" = 1 ] || [ "$DLS_BUSY" = 1 ]; then
       _pending=0
       # Without an event the reason is already in the log.
       [ "$_nev" = 0 ] || log_info "Change detected ($_nev event(s), first: $_what)"
@@ -267,6 +272,11 @@ poll_loop() {
     if [ "$_cur" != "$_last" ]; then
       _load_log_level
       log_info "Poll: change detected in the certificate store"
+      do_live_sync
+      log_rotate
+    elif [ "$DLS_BUSY" = 1 ]; then
+      # The last sync was skipped for a held lock: it is still owed.
+      _load_log_level
       do_live_sync
       log_rotate
     fi

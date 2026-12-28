@@ -307,3 +307,87 @@ test_running_watcher_follows_the_log_level() {
     fi
   done
 }
+
+# Without the mark Android stops at the missing .0 and never finds the .1.
+test_mark_not_staged_fails_the_sync() {
+  for sdk in 33 34; do
+    new_device "$sdk"
+    if [ "$sdk" = 34 ]; then store=$TUC_APEX; else store=$TUC_SYS; fi
+    user_cert test-ca.pem "$TEST_HASH.1"
+    : >"$TUC_USER/$TEST_HASH.0"
+    v56_boot
+    assert_file "$store/$TEST_HASH.0" "mark in the store (SDK $sdk)"
+    export TUC_CP_FAIL_SRC="cacerts-added/$TEST_HASH.0"
+    out=$(run_mod service.sh --sync)
+    assert_eq "$out" "rc=1" "sync (SDK $sdk)"
+    assert_file "$store/$TEST_HASH.0" "mark kept (SDK $sdk)"
+    assert_file "$store/$TEST_HASH.1" "certificate kept (SDK $sdk)"
+    assert_eq "$(stat_of INJECT_OK)" 0 "INJECT_OK (SDK $sdk)"
+    assert_grep "Staging failed: $TEST_HASH.0 was not copied whole (is /data full?)" "$TUC_LOG" "error (SDK $sdk)"
+    # A custom certificate of that name takes the mark's place.
+    mkdir -p "$TUC_DATA/certs"
+    cp "$TUC_REPO/tests/fixtures/test-ca.pem" "$TUC_DATA/certs/$TEST_HASH.0"
+    out=$(run_mod service.sh --sync)
+    unset TUC_CP_FAIL_SRC
+    assert_eq "$out" "rc=0" "sync with a custom certificate (SDK $sdk)"
+    cmp -s "$TUC_DATA/certs/$TEST_HASH.0" "$store/$TEST_HASH.0" || fail "custom certificate not in the store (SDK $sdk)"
+  done
+}
+
+test_number_hint_follows_the_exclusion_rules() {
+  new_device 34
+  mkdir -p "$TUC_DATA/certs"
+  # The text before the PEM body tells the excluded copies from the kept one.
+  for n in "$TEST_HASH.0" "$TEST_HASH.4"; do
+    { echo 'old copy'; cat "$TUC_REPO/tests/fixtures/test-ca.pem"; } >"$TUC_DATA/certs/$n"
+  done
+  cp "$TUC_REPO/tests/fixtures/test-ca.pem" "$TUC_DATA/certs/$TEST_HASH.2"
+  echo 'old copy' >"$TUC_DATA/exclude_subjects"
+  v56_boot
+  assert_no_file "$TUC_APEX/$TEST_HASH.0" "excluded certificate"
+  assert_grep "'$TEST_HASH.2' has a number Android never reaches - rename it to $TEST_HASH.0" "$TUC_LOG" "number after the rules"
+  assert_no_grep "rename it to $TEST_HASH.1" "$TUC_LOG" "number before the rules"
+  assert_no_grep "'$TEST_HASH.4' has a number" "$TUC_LOG" "hint for an excluded certificate"
+}
+
+# v56_hold_lock - the next watcher finds the sync lock held; the other sync
+# ends right after the watcher has given up waiting for it.
+v56_hold_lock() {
+  cat >"$TUC_ROOT/hooks.sh" <<'EOS'
+mkdir -p "$SYNC_LOCK"
+echo "$$" >"$SYNC_LOCK/pid"
+log_warn() {
+  case "$1" in *"another sync is still running"*) rm -rf "$SYNC_LOCK" ;; esac
+  _log WARN "$*"
+}
+EOS
+}
+
+test_missed_change_is_synced_after_a_busy_lock_poll() {
+  new_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  v56_boot
+  rm -f "$TUC_USER/$TEST_HASH.0"
+  v56_hold_lock
+  v56_watch poll
+  assert_grep "Live sync skipped - another sync is still running" "$TUC_LOG" "first sync skipped"
+  assert_no_file "$TUC_APEX/$TEST_HASH.0" "removed certificate"
+  assert_eq "$(stat_of LIVESYNCS)" 1 "syncs"
+}
+
+test_missed_change_is_synced_after_a_busy_lock_events() {
+  ev_has_read_t || { echo "no read -t in this sh: not run"; return 0; }
+  new_device 34
+  user_cert test-ca.pem "$TEST_HASH.0"
+  v56_boot
+  rm -f "$TUC_USER/$TEST_HASH.0"
+  ev_fake_busybox
+  echo 6 >"$TUC_ROOT/life.1"
+  v56_hold_lock
+  v56_watch events
+  # Up to the end of the event engine: the poll engine looks for itself.
+  sed '/switching to poll mode/q' "$TUC_LOG" >"$TUC_ROOT/events.log"
+  assert_grep "Live sync skipped - another sync is still running" "$TUC_ROOT/events.log" "first sync skipped"
+  assert_grep "Live sync finished (rc=0)" "$TUC_ROOT/events.log" "synced by the event engine"
+  assert_eq "$(stat_of LIVESYNCS)" 1 "syncs"
+}

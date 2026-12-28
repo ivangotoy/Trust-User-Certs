@@ -28,6 +28,9 @@
 - Android 14+: where a sync or Force Inject mounts a missing overlay, it mounts it over `/system/etc/security/cacerts` as well, like the boot inject of this fork.
 - The Action button's lists leave out the empty file Android leaves behind for a removed certificate, and give the number a certificate name needs (`<hash>.0`, `<hash>.1`) where one is missing before it.
 - At log level 0 a failed manual sync still writes its `===` line before its first error, so the Action button can show the errors of that sync. A sync without an error writes nothing.
+- A sync fails when the empty file Android leaves behind for a removed certificate could not be copied. Before, it reported success and removed that file from the trust store, so Android no longer found the `<hash>.1` after it.
+- The log names the number a custom certificate needs (`<hash>.0`, `<hash>.1`) after the exclusion rules, like the Action button. Before, it counted certificates a rule keeps out.
+- Live Sync tries a sync again at its next check when another sync or a Force Inject held the lock for too long. Before, that sync was dropped, and a removed certificate could stay trusted.
 - Help page and README say what the module does now: the Action button syncs first and then shows the status, Force Sync works with Live Sync off, and an install or update resets the fail counter.
 
 ## v5.5
