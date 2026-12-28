@@ -68,6 +68,7 @@ watcher_shutdown() {
 EV_PID=0
 POLL_SLEEP_PID=0
 DLS_BUSY=0     # 1: the last sync was skipped for a held lock (do_live_sync)
+DLS_FAILED=0   # not 0: the last sync that ran failed (do_live_sync)
 WATCH_MISSED=0 # 1: the certificates changed while no watcher ran
 
 ev_stop_inotifyd() {
@@ -130,6 +131,16 @@ log_missed() {
   else
     log_info "The last sync did not complete - syncing"
   fi
+}
+
+# retry_failed - a new try of a failed sync, for the idle checks. As in
+# change_missed not with the guard active, and only for a mounted overlay. One
+# skipped for a held lock stays a failed sync: DLS_BUSY would mount an overlay.
+retry_failed() {
+  ! guard_blocked && is_mounted "$(trust_store_dir)" || return 0
+  do_live_sync
+  DLS_BUSY=0
+  log_rotate
 }
 
 # ev_loop - only returns when event mode has to be given up (poll takes over).
@@ -222,6 +233,9 @@ ev_loop() {
       _nev=0
       do_live_sync
       log_rotate
+    elif [ "$DLS_FAILED" != 0 ] && [ "$_fast" = 0 ]; then
+      # Only after a full wait: a broken pipe comes here many times a second.
+      retry_failed
     fi
 
     # Health check. An inotifyd that dies silently would turn Live Sync off
@@ -279,6 +293,9 @@ poll_loop() {
       _load_log_level
       do_live_sync
       log_rotate
+    elif [ "$DLS_FAILED" != 0 ]; then
+      _load_log_level
+      retry_failed
     fi
     # The fingerprint from before the sync: a change made while it ran
     # differs from it and is synced at the next poll.

@@ -1200,6 +1200,7 @@ sync_store() {
 # Nothing automatic (watcher, poll loop) and no Force Sync injects while the
 # bootloop guard is active: sync_store would escalate to inject_full.
 # DLS_BUSY=1 after a pass skipped because another sync held the lock.
+# DLS_FAILED is the result of the last pass that ran; a skipped one keeps it.
 # do_live_sync [<title>] - with a title (a manual sync) the log separator
 # "=== <time> <title> ===" is written once this pass holds the sync lock, or
 # right before the line that says why it was skipped; at log level 0 right
@@ -1228,6 +1229,7 @@ do_live_sync() {
   log_info "Live sync started"
   sync_store
   _dls_rc=$?
+  DLS_FAILED=$_dls_rc
 
   _dls_n=$(read_stat LIVESYNCS)
   case "$_dls_n" in
