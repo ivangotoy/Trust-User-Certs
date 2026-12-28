@@ -150,6 +150,20 @@ EOF
   # sleep returns at once: waits and settle delays cost nothing. Each call is
   # logged once a fake device exists.
   printf '#!/bin/sh\n[ -n "${TUC_CALLS:-}" ] && printf "sleep %%s\\n" "$*" >>"$TUC_CALLS"\nexit 0\n' >"$TUC_STUBS/sleep"
+  # sync and fsync only log: the disks of the host are left alone. As on a
+  # phone sync takes no notice of arguments and always succeeds; fsync fails
+  # on a file it cannot open.
+  printf '#!/bin/sh\n[ -n "${TUC_CALLS:-}" ] && printf "sync %%s\\n" "$*" >>"$TUC_CALLS"\nexit 0\n' >"$TUC_STUBS/sync"
+  cat >"$TUC_STUBS/fsync" <<'EOF'
+#!/bin/sh
+[ -n "${TUC_CALLS:-}" ] && printf 'fsync %s\n' "$*" >>"$TUC_CALLS"
+rc=0
+[ "${1:-}" = -d ] && shift
+for f in "$@"; do
+  [ -r "$f" ] || { printf 'fsync: %s: No such file or directory\n' "$f" >&2; rc=1; }
+done
+exit "$rc"
+EOF
   # mksh has a builtin sleep that no PATH entry can shadow; a function can.
   # Sourced by tests/run.sh and by the fake common.sh of every device.
   printf 'sleep() { "%s/sleep" "$@"; }\n' "$TUC_STUBS" >"$TUC_WORK/overrides.sh"
