@@ -296,7 +296,7 @@
 
   <h3>Self-healing</h3>
   <p>The watcher checks every 60 seconds that <code>inotifyd</code> is still running, restarts it if not and syncs once to catch anything missed. If it fails more than 5 times within 10 minutes - or <code>inotifyd</code> is not available at all - Live Sync switches to <strong>polling every 30 seconds</strong>. Both modes are shown in the Live Sync card.</p>
-  <p>When idle, Live Sync is two sleeping processes - the watcher and its <code>inotifyd</code> - and uses no CPU.</p>
+  <p>When idle, Live Sync is two sleeping processes - the watcher and its <code>inotifyd</code> - and only checks on itself every 60 seconds.</p>
 
   <h3>Changes made while nothing was watching</h3>
   <p>When the watcher starts - at boot or when you turn Live Sync on - it compares your certificates with the ones the system store was last built from, and syncs once if they differ.</p>
