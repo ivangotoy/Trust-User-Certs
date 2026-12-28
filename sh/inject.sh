@@ -388,8 +388,9 @@ copy_custom_certs() {
 
 # ── Build the full certificate set ────────────────────────────────────────────
 # Returns 1 if any copy came up short (a full /data, say). The callers then
-# leave the trust store alone: sync_store deletes whatever is not staged, and
-# a mount of a short stage would hide the stock certificates from every app.
+# leave the trust store alone: sync_store and inject_low delete whatever is not
+# staged, and a mount of a short stage would hide the stock certificates from
+# every app.
 stage_certs() {
   # Taken before anything is read, so a change made meanwhile differs from
   # it. Kept only once verify_inject finds the store right.
@@ -771,10 +772,31 @@ inject_low() {
     unset _il_ctx _il_new _il_bad
     return 1
   fi
+
+  # A tmpfs that was already there can hold certificates removed since. A stage
+  # that is empty by now (a sync from before the restart) says nothing about them.
+  for _il_f in "$SYSTEM_CERT_DIR"/*; do
+    [ -f "$_il_f" ] || continue
+    [ -f "$CERT_STAGE/${_il_f##*/}" ] && continue
+    dir_has_files "$CERT_STAGE" || { _il_bad="${_il_f##*/}"; break; }
+    rm -f "$_il_f" 2>/dev/null
+    if [ -f "$_il_f" ]; then
+      _il_bad="${_il_f##*/}"
+    else
+      log_debug "Removed stale cert ${_il_f##*/}"
+    fi
+  done
+
   fix_permissions "$SYSTEM_CERT_DIR"
   apply_selinux_context "$_il_ctx" "$SYSTEM_CERT_DIR"
 
-  unset _il_ctx _il_new _il_bad
+  if [ -n "$_il_bad" ]; then
+    log_error "$_il_bad is not staged but still in $SYSTEM_CERT_DIR"
+    write_stats "INJECT_OK=0"
+    unset _il_ctx _il_new _il_bad _il_f
+    return 1
+  fi
+  unset _il_ctx _il_new _il_bad _il_f
   verify_inject
 }
 
