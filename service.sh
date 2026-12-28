@@ -304,14 +304,35 @@ poll_loop() {
 }
 
 # ── The watcher itself ────────────────────────────────────────────────────────
+# run_watcher [boot] - with "boot" a start that cannot make its lock (a full
+# /data) waits until it can; without, it gives up as the caller waits for it.
 run_watcher() {
   # At boot this runs long after the script read its config.
   _load_log_level
   # Check and PID file write under one lock: two starters at once would both
   # pass the check, and the one whose PID is overwritten could never be
   # stopped.
-  if ! lock_acquire "$WATCH_LOCK" 5; then
-    log_warn "Another watcher start or stop is running - not starting a watcher"
+  _rw_said=0
+  while ! lock_acquire "$WATCH_LOCK" 5; do
+    if [ -d "$WATCH_LOCK" ]; then
+      log_warn "Another watcher start or stop is running - not starting a watcher"
+      return 0
+    fi
+    if [ "${1:-}" != boot ]; then
+      log_warn "Cannot create $WATCH_LOCK (is /data full?) - not starting a watcher"
+      return 0
+    fi
+    [ "$_rw_said" = 1 ] || log_warn "Cannot create $WATCH_LOCK (is /data full?) - the watcher starts once that works"
+    _rw_said=1
+    sleep "$WATCH_TICK"
+    _load_log_level
+    # Asked before the next try too: that would create the data dir of a
+    # module uninstalled meanwhile again.
+    [ "$(read_cfg LIVE_SYNC)" = "1" ] || return 0
+  done
+  # Turned off while this start waited: that stop found no watcher to end.
+  if [ "${1:-}" = boot ] && [ "$(read_cfg LIVE_SYNC)" != "1" ]; then
+    lock_release "$WATCH_LOCK"
     return 0
   fi
   if watcher_is_running && [ "$(watcher_pid)" != "$$" ]; then
@@ -388,7 +409,11 @@ cmd_watch_stop() {
   # that cannot take the lock touches nothing and reports a failure, since
   # stopping without it is the race itself.
   if ! lock_acquire "$WATCH_LOCK" 5; then
-    log_error "Another watcher start or stop holds $WATCH_LOCK - Live Sync not stopped, try again"
+    if [ -d "$WATCH_LOCK" ]; then
+      log_error "Another watcher start or stop holds $WATCH_LOCK - Live Sync not stopped, try again"
+    else
+      log_error "Cannot create $WATCH_LOCK (is /data full?) - Live Sync not stopped, try again"
+    fi
     echo "watcher=failed"
     echo "rc=1"
     return 1
@@ -794,7 +819,7 @@ boot_flow() {
   fi
 
   if [ "$(read_cfg LIVE_SYNC)" = "1" ]; then
-    run_watcher
+    run_watcher boot
   else
     log_info "Live Sync is disabled - watcher not started"
     write_stats "LIVESYNC_STATUS=disabled" "LIVESYNC_PID=0"
