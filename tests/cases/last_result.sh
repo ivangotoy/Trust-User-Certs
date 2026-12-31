@@ -220,6 +220,16 @@ test_action_after_a_failure_that_left_no_room_for_its_result() {
   done
 }
 
+test_force_inject_that_failed_without_room_for_its_result_is_shown() {
+  lr_phone 33
+  lr_drop
+  assert_eq "$(lr_no_byte run_mod service.sh --force-inject | tail -n 1)" "rc=1" "precondition: the Force Inject failed"
+  assert_file "$STORE/$TEST_HASH.0" "precondition: the removed certificate is in the store"
+  [ "$(lr_st INJECT_OK)" != 1 ] || fail "--status says INJECT_OK=1"
+  assert_eq "$(run_mod service.sh --force-inject)" "rc=0" "Force Inject with room again"
+  assert_eq "$(lr_st INJECT_OK)" 1 "INJECT_OK after a good Force Inject"
+}
+
 # Another process of the module keeps the lock of the stats all the time.
 test_action_after_a_failed_sync_that_could_not_lock_the_stats() {
   lr_phone 33
@@ -357,7 +367,7 @@ test_page_shows_a_failure_from_elsewhere() {
   lr_phone 33
   lr_drop
   lr_no_byte run_mod service.sh --sync >"$TUC_ROOT/sync.out"
-  assert_eq "$(cat "$TUC_ROOT/sync.out")" "rc=1" "precondition: the sync failed"
+  assert_eq "$(tail -n 1 "$TUC_ROOT/sync.out")" "rc=1" "precondition: the sync failed"
   printf 'sh "%s/service.sh" --sync\nexit 0\n' "$TUC_MOD" >"$TUC_ROOT/sync.sh"
   lr_page <<'JS'
 show('opened');
