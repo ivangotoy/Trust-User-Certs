@@ -117,6 +117,8 @@ The system certificate store moved into the APEX Conscrypt module at `/apex/com.
 
 A user or custom certificate in binary (DER) form - Android saves the ones installed in Settings that way - goes into this set as PEM, the form the TLS library of Flutter apps reads from `/system/etc/security/cacerts`; the file in its own folder stays as it is. The PEM is decoded again and compared with the original before it is used, and without a `base64` tool the DER file is used as before.
 
+Of a user or custom PEM file only the first certificate goes into the set, on every Android version: every app can read the store, so a private key in the file stays out, and Android up to 16 cannot read a file with text before the certificate. The file in its own folder stays as it is here too.
+
 The deferred injection runs **before** the Live Sync check, so turning Live Sync off never disables certificate injection.
 
 The certificate set is rebuilt from `base_certs` - a snapshot of the OS trust store taken while no overlay of ours is active - then user certificates, custom certificates and exclusion rules are applied on top. That is why removals propagate.
@@ -145,7 +147,7 @@ Only creations, completed writes, deletions and renames count; reading the certi
 Change detected (2 event(s), first: n cacerts-added/87bc3517.0)
 ```
 
-Every 60 seconds the watcher checks that `inotifyd` is still alive and restarts it if not, followed by one resync. When the watcher starts (at boot, or when Live Sync is turned on) it compares the certificates with `last_sync_state` and syncs once if they changed while nothing was watching. After more than 5 failures in 10 minutes - or when `inotifyd` does not exist - it switches to polling every 30 s. A sync lock serialises the watcher, syncs and Force Inject from the UI, and the deferred inject at boot on Android 14+ (which waits up to 20 s for it and then injects anyway); it stores its owner PID, so a process that dies mid-sync cannot leave Live Sync stuck.
+Every 60 seconds the watcher checks that `inotifyd` is still alive and restarts it if not, followed by one resync. When the watcher starts (at boot, or when Live Sync is turned on) it compares the certificates with `last_sync_state` and syncs once if they changed while nothing was watching. After more than 5 failures in 10 minutes - or when `inotifyd` does not exist - it switches to polling every 30 s. A sync lock serialises the watcher, syncs and Force Inject from the UI, and the inject at boot (on Android 14+ it waits up to 20 s for it, on older ones not at all, and then injects anyway); it stores its owner PID, so a process that dies mid-sync cannot leave Live Sync stuck.
 
 PIDs from a file are never trusted on their own: a process counts as the watcher only if it is alive, not a zombie, and its command line contains the module's path. Runtime files are cleared at every boot.
 
@@ -196,6 +198,8 @@ PIDs from a file are never trusted on their own: a process counts as the watcher
 Put certificates in `/data/adb/trust-user-certs/certs/`. Live Sync picks them up within seconds (with Live Sync off: **Force Sync** or **Force Inject**). They appear in Settings under **System**.
 
 Files **must** be named `<subject_hash_old>.<number>` - that is how Android looks certificates up in the trust store. The number is `0`, unless the store already has a certificate with the same hash (see below). A file with any other name is copied but ignored by the platform. PEM and DER both work, so an export from a proxy app such as HttpCanary can be copied in as it is.
+
+A file holds one certificate. If a PEM file has several, only the first one is used and the service log warns about it: put each into its own file. Text around the certificate and a private key in the file never reach the system store; a file with a private key and no certificate is left out, also with a warning in the log.
 
 The numbers must have no gap: Android looks for `.0`, then `.1` and so on, and stops at the first one missing. Use `.1` only when a `.0` with the same hash exists.
 

@@ -68,6 +68,7 @@ watcher_shutdown() {
 EV_PID=0
 POLL_SLEEP_PID=0
 DLS_BUSY=0     # 1: the last sync was skipped for a held lock (do_live_sync)
+DLS_FAILED=0   # not 0: the last sync that ran failed (do_live_sync)
 WATCH_MISSED=0 # 1: the certificates changed while no watcher ran
 
 ev_stop_inotifyd() {
@@ -130,6 +131,16 @@ log_missed() {
   else
     log_info "The last sync did not complete - syncing"
   fi
+}
+
+# retry_failed - a new try of a failed sync, for the idle checks. As in
+# change_missed not with the guard active, and only for a mounted overlay. One
+# skipped for a held lock stays a failed sync: DLS_BUSY would mount an overlay.
+retry_failed() {
+  ! guard_blocked && is_mounted "$(trust_store_dir)" || return 0
+  do_live_sync
+  DLS_BUSY=0
+  log_rotate
 }
 
 # ev_loop - only returns when event mode has to be given up (poll takes over).
@@ -222,6 +233,9 @@ ev_loop() {
       _nev=0
       do_live_sync
       log_rotate
+    elif [ "$DLS_FAILED" != 0 ] && [ "$_fast" = 0 ]; then
+      # Only after a full wait: a broken pipe comes here many times a second.
+      retry_failed
     fi
 
     # Health check. An inotifyd that dies silently would turn Live Sync off
@@ -279,6 +293,9 @@ poll_loop() {
       _load_log_level
       do_live_sync
       log_rotate
+    elif [ "$DLS_FAILED" != 0 ]; then
+      _load_log_level
+      retry_failed
     fi
     # The fingerprint from before the sync: a change made while it ran
     # differs from it and is synced at the next poll.
@@ -287,14 +304,35 @@ poll_loop() {
 }
 
 # ── The watcher itself ────────────────────────────────────────────────────────
+# run_watcher [boot] - with "boot" a start that cannot make its lock (a full
+# /data) waits until it can; without, it gives up as the caller waits for it.
 run_watcher() {
   # At boot this runs long after the script read its config.
   _load_log_level
   # Check and PID file write under one lock: two starters at once would both
   # pass the check, and the one whose PID is overwritten could never be
   # stopped.
-  if ! lock_acquire "$WATCH_LOCK" 5; then
-    log_warn "Another watcher start or stop is running - not starting a watcher"
+  _rw_said=0
+  while ! lock_acquire "$WATCH_LOCK" 5; do
+    if [ -d "$WATCH_LOCK" ]; then
+      log_warn "Another watcher start or stop is running - not starting a watcher"
+      return 0
+    fi
+    if [ "${1:-}" != boot ]; then
+      log_warn "Cannot create $WATCH_LOCK (is /data full?) - not starting a watcher"
+      return 0
+    fi
+    [ "$_rw_said" = 1 ] || log_warn "Cannot create $WATCH_LOCK (is /data full?) - the watcher starts once that works"
+    _rw_said=1
+    sleep "$WATCH_TICK"
+    _load_log_level
+    # Asked before the next try too: that would create the data dir of a
+    # module uninstalled meanwhile again.
+    [ "$(read_cfg LIVE_SYNC)" = "1" ] || return 0
+  done
+  # Turned off while this start waited: that stop found no watcher to end.
+  if [ "${1:-}" = boot ] && [ "$(read_cfg LIVE_SYNC)" != "1" ]; then
+    lock_release "$WATCH_LOCK"
     return 0
   fi
   if watcher_is_running && [ "$(watcher_pid)" != "$$" ]; then
@@ -371,7 +409,11 @@ cmd_watch_stop() {
   # that cannot take the lock touches nothing and reports a failure, since
   # stopping without it is the race itself.
   if ! lock_acquire "$WATCH_LOCK" 5; then
-    log_error "Another watcher start or stop holds $WATCH_LOCK - Live Sync not stopped, try again"
+    if [ -d "$WATCH_LOCK" ]; then
+      log_error "Another watcher start or stop holds $WATCH_LOCK - Live Sync not stopped, try again"
+    else
+      log_error "Cannot create $WATCH_LOCK (is /data full?) - Live Sync not stopped, try again"
+    fi
     echo "watcher=failed"
     echo "rc=1"
     return 1
@@ -566,7 +608,7 @@ status_count() {
       _st_excluded=$((_st_excluded + 1))
       continue
     fi
-    [ -f "$2/${_st_f##*/}" ] || continue
+    cert_in "$_st_f" "$2" || continue
     if cert_name_ok "$_st_f" && ! cert_gap "$_st_f" "$2" >/dev/null; then
       _st_trusted=$((_st_trusted + 1))
     else
@@ -680,7 +722,7 @@ cmd_certs() {
       _base="${_f##*/}"
       if cert_is_excluded "$_f" "$_store"; then
         _t=x
-      elif [ -f "$_store/$_base" ]; then
+      elif cert_in "$_f" "$_store"; then
         if _t=$(cert_gap "$_f" "$_store"); then _t="g$_t"; else _t=1; fi
       else
         _t=0
@@ -777,7 +819,7 @@ boot_flow() {
   fi
 
   if [ "$(read_cfg LIVE_SYNC)" = "1" ]; then
-    run_watcher
+    run_watcher boot
   else
     log_info "Live Sync is disabled - watcher not started"
     write_stats "LIVESYNC_STATUS=disabled" "LIVESYNC_PID=0"

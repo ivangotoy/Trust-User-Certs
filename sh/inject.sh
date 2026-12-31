@@ -8,15 +8,13 @@
 # <dst> with the size it has in the last source holding that name (a later
 # source overrides an earlier one, as the copies do). Prints every name that
 # is missing or has another size. A full /data or tmpfs can leave a file out,
-# empty or cut part way. A link in the user dir is no file of that source (the
-# stage skips it); a link anywhere else counts by its target, as cp copies it.
-# Android's empty mark in the user dir (user_mark) is not expected either: a
-# stock certificate of that name stays.
+# empty or cut part way. A link counts by its target, as cp copies it. Not for
+# the user and custom dirs, whose files are staged by stage_file.
 # One wc per directory and one awk in all. Without any awk, and when that pass
 # cannot be trusted (awk failed, or wc could not read a source file, which
 # then has no line to compare), a slower loop with one wc per file, which
 # reports such a file.
-_sm_src() { [ -f "$1" ] && { [ "${1%/*}" != "$USER_CERT_DIR" ] || { [ ! -L "$1" ] && [ -s "$1" ]; }; }; }
+_sm_src() { [ -f "$1" ]; }
 # _sm_loop <dst> <src>... - the per-file check.
 _sm_loop() {
   _sm_dst="$1"
@@ -164,23 +162,24 @@ cert_has() {
   grep -q -- "$1" "$2" 2>/dev/null && return 0
   [ -n "$CMD_BASE64" ] || return 1
   grep -q -- '-----BEGIN' "$2" 2>/dev/null || return 1
-  sed -n '/-----BEGIN/,/-----END/p' "$2" 2>/dev/null | grep -v -- '-----' | tr -d '\r' |
+  pem_cert "$2" | grep -v -- '-----' | tr -d '\r' |
     $CMD_BASE64 -d 2>/dev/null | grep -q -- "$1"
 }
 
 # cert_b64 <file> - the certificate as one line of base64: the body of a PEM
-# file joined, or a DER file encoded. rc 1 without a base64 tool.
+# file joined, or a DER file encoded. rc 1 for that without a base64 tool.
 cert_b64() {
-  [ -n "$CMD_BASE64" ] || return 1
   if grep -q -- '-----BEGIN' "$1" 2>/dev/null; then
-    sed -n '/-----BEGIN/,/-----END/p' "$1" 2>/dev/null | grep -v -- '-----' | tr -d '\r\n'
+    pem_cert "$1" | grep -v -- '-----' | tr -d '\r\n'
   else
+    [ -n "$CMD_BASE64" ] || return 1
     $CMD_BASE64 <"$1" 2>/dev/null | tr -d '\r\n'
   fi
 }
 
-# cert_same <a> <b> - the same certificate: the same bytes, or one is the PEM
-# form of the other (Android 14+ stores a DER user certificate as PEM).
+# cert_same <a> <b> - the same certificate: the same bytes, the same first
+# certificate (the store has only that of a PEM file), or one is the PEM form
+# of the other (Android 14+ stores a DER user certificate as PEM).
 cert_same() {
   cmp -s "$1" "$2" 2>/dev/null && return 0
   _cs_a=$(cert_b64 "$1") && [ -n "$_cs_a" ] && [ "$_cs_a" = "$(cert_b64 "$2")" ]
@@ -234,10 +233,10 @@ remove_conflicting_certs() {
     for _rc_f in "$_rc_src"/*; do
       [ -f "$_rc_f" ] || continue
       _rc_base="${_rc_f##*/}"
-      [ -f "$_rc_dir/$_rc_base" ] || continue
+      cert_in "$_rc_f" "$_rc_dir" || continue
       # A custom certificate of the same name is the staged one: it is
       # judged in its own pass.
-      [ "$_rc_src" = "$USER_CERT_DIR" ] && [ -f "$CUSTOM_CERT_DIR/$_rc_base" ] && continue
+      [ "$_rc_src" = "$USER_CERT_DIR" ] && cert_in "$CUSTOM_CERT_DIR/$_rc_base" "$CUSTOM_CERT_DIR" && continue
       if _rc_pat=$(rule_subject_match "$_rc_f"); then
         rm -f "$_rc_dir/$_rc_base" 2>/dev/null
         log_info "Excluded by subject '$_rc_pat': $_rc_base"
@@ -246,12 +245,11 @@ remove_conflicting_certs() {
         for _rc_low in "$USER_CERT_DIR" "$_rc_stock"; do
           [ "$_rc_low" != "$_rc_src" ] && [ -f "$_rc_low/$_rc_base" ] && [ ! -L "$_rc_low/$_rc_base" ] || continue
           user_mark "$_rc_low/$_rc_base" && [ -f "$_rc_stock/$_rc_base" ] && continue
-          [ "$_rc_low" = "$USER_CERT_DIR" ] && rule_subject_match "$_rc_low/$_rc_base" >/dev/null && continue
-          # The live store (no snapshot) can hold the excluded cert itself.
-          [ "$_rc_low" != "$BASE_CERT_DIR" ] && cert_same "$_rc_low/$_rc_base" "$_rc_f" && continue
-          cp -f "$_rc_low/$_rc_base" "$_rc_dir/" 2>/dev/null
-          if [ "$(wc -c <"$_rc_low/$_rc_base")" != "$(wc -c 2>/dev/null <"$_rc_dir/$_rc_base")" ]; then
-            log_error "Staging failed: $_rc_base was not copied whole from $_rc_low (is /data full?)"
+          [ "$_rc_low" = "$USER_CERT_DIR" ] && { key_only "$_rc_low/$_rc_base" || rule_subject_match "$_rc_low/$_rc_base" >/dev/null; } && continue
+          # The live store (no snapshot) can hold the excluded cert itself. A
+          # user one was asked above: a rule can fit only the rest of a file.
+          [ "$_rc_low" != "$BASE_CERT_DIR" ] && [ "$_rc_low" != "$USER_CERT_DIR" ] && cert_same "$_rc_low/$_rc_base" "$_rc_f" && continue
+          if ! stage_file "$_rc_low/$_rc_base" "$_rc_dir"; then
             unset _rc_dir _rc_stock _rc_hash _rc_src _rc_f _rc_base _rc_pat _rc_low
             return 1
           fi
@@ -322,6 +320,29 @@ cert_is_excluded() {
   { [ ! -f "$2/${1##*/}" ] || ! cert_same "$1" "$2/${1##*/}"; } && cert_excluded "$1"
 }
 
+# stage_file <file> <stage> - copies one certificate into the stage, of a user
+# or custom PEM file its first certificate alone (pem_cert); the stock ones
+# have text around them and stay as they are. rc 1 if it did not arrive whole.
+stage_file() {
+  _sg_t="$2/${1##*/}"
+  _sg_n=$(wc -c 2>/dev/null <"$1")
+  _sg_c=0
+  case "${1%/*}" in
+    "$USER_CERT_DIR" | "$CUSTOM_CERT_DIR") _sg_c=$(pem_cert "$1" | wc -c) ;;
+  esac
+  if [ "$((_sg_c))" -gt 0 ] && [ "$_sg_c" != "$_sg_n" ]; then
+    _sg_n="$_sg_c"
+    pem_cert "$1" 2>/dev/null >"$_sg_t"
+  else
+    cp -f "$1" "$2"/ 2>/dev/null
+  fi
+  [ -n "$_sg_n" ] && [ "$_sg_n" = "$(wc -c 2>/dev/null <"$_sg_t")" ]
+  _sg_rc=$?
+  [ "$_sg_rc" = 0 ] || log_error "Staging failed: ${1##*/} was not copied whole (is /data full?)"
+  unset _sg_t _sg_c _sg_n
+  return "$_sg_rc"
+}
+
 # ── Custom certs ──────────────────────────────────────────────────────────────
 # Copied into the stage ONLY. The pre-v3 code also wrote them into
 # $USER_CERT_DIR, which re-triggered the inotify watcher on every inject.
@@ -333,6 +354,10 @@ copy_custom_certs() {
   for _cc_f in "$CUSTOM_CERT_DIR"/*; do
     [ -f "$_cc_f" ] || continue
     _cc_base="${_cc_f##*/}"
+    if key_only "$_cc_f"; then
+      log_warn "Custom cert '$_cc_base' holds a private key and no certificate - left out"
+      continue
+    fi
     if ! cert_name_ok "$_cc_f"; then
       _cc_hash=$(cert_name_hash "$_cc_f")
       if [ -n "$_cc_hash" ]; then
@@ -341,13 +366,18 @@ copy_custom_certs() {
         log_warn "Custom cert '$_cc_base' is not named <subject_hash_old>.0 - Android ignores it"
       fi
     fi
-    cp -f "$_cc_f" "$_cc_dst"/ 2>/dev/null
+    [ "$(grep -c -- "-----BEGIN $PEM_CERT" "$_cc_f" 2>/dev/null)" -gt 1 ] 2>/dev/null &&
+      log_warn "Custom cert '$_cc_base' holds more than one certificate - only the first one is used, put each into its own file"
+    if ! stage_file "$_cc_f" "$_cc_dst"; then
+      unset _cc_dst _cc_f _cc_base _cc_hash
+      return 1
+    fi
   done
   # After the copies: <hash>.0 can come later in the list than <hash>.10.
   # cert_gap first: it starts no program and is false for every normal name,
   # cert_name_ok computes the subject hash again (this runs at every sync).
   for _cc_f in "$CUSTOM_CERT_DIR"/*; do
-    [ -f "$_cc_f" ] && _cc_hash=$(cert_gap "$_cc_f" "$_cc_dst") && cert_name_ok "$_cc_f" || continue
+    [ -f "$_cc_f" ] && _cc_hash=$(cert_gap "$_cc_f" "$_cc_dst") && cert_name_ok "$_cc_f" && ! key_only "$_cc_f" || continue
     _cc_base="${_cc_f##*/}"
     log_warn "Custom cert '$_cc_base' has a number Android never reaches - rename it to ${_cc_base%.*}.$_cc_hash"
   done
@@ -359,8 +389,9 @@ copy_custom_certs() {
 
 # ── Build the full certificate set ────────────────────────────────────────────
 # Returns 1 if any copy came up short (a full /data, say). The callers then
-# leave the trust store alone: sync_store deletes whatever is not staged, and
-# a mount of a short stage would hide the stock certificates from every app.
+# leave the trust store alone: sync_store and inject_low delete whatever is not
+# staged, and a mount of a short stage would hide the stock certificates from
+# every app.
 stage_certs() {
   # Taken before anything is read, so a change made meanwhile differs from
   # it. Kept only once verify_inject finds the store right.
@@ -381,6 +412,18 @@ stage_certs() {
     cp -f "$_sc_src"/* "$CERT_STAGE"/ 2>/dev/null
   fi
 
+  # Checked before a user or custom file takes the place of a stock one; those
+  # are checked one by one (stage_file).
+  # A failed stage is removed, so a half-built set is never taken for the
+  # real one (STAGE_CERTS in --status counts it).
+  if ! _sc_bad=$(sizes_match "$CERT_STAGE" "$_sc_src"); then
+    log_error "Staging failed: $(printf '%s\n' "$_sc_bad" | head -n 1) was not copied whole (is /data full?)"
+    rm -rf "$CERT_STAGE" 2>/dev/null
+    unset _sc_src _sc_bad
+    return 1
+  fi
+  unset _sc_bad
+
   if dir_has_files "$USER_CERT_DIR"; then
     # Regular files only: Android (uid system) owns this dir, and cp follows a
     # link - root would copy its target, any root-only file, into the store
@@ -390,7 +433,13 @@ stage_certs() {
         # A mark is staged only where no stock certificate has that name:
         # without a file there, Android would not look at the next number.
         user_mark "$_sc_f" && [ -f "$CERT_STAGE/${_sc_f##*/}" ] && continue
-        cp -f "$_sc_f" "$CERT_STAGE"/ 2>/dev/null
+        if key_only "$_sc_f"; then
+          log_warn "User cert '${_sc_f##*/}' holds a private key and no certificate - left out"
+        elif ! stage_file "$_sc_f" "$CERT_STAGE"; then
+          rm -rf "$CERT_STAGE" 2>/dev/null
+          unset _sc_f _sc_src
+          return 1
+        fi
       elif [ -e "$_sc_f" ] || [ -L "$_sc_f" ]; then
         log_warn "User cert '${_sc_f##*/}' is not a regular file - skipped"
       fi
@@ -401,24 +450,18 @@ stage_certs() {
     log_debug "No user certificates present"
   fi
 
-  copy_custom_certs "$CERT_STAGE"
+  if ! copy_custom_certs "$CERT_STAGE"; then
+    rm -rf "$CERT_STAGE" 2>/dev/null
+    unset _sc_src
+    return 1
+  fi
 
-  # Checked before the exclusion rules, which may drop any of these on purpose.
-  # A failed stage is removed, so a half-built set is never taken for the
-  # real one (STAGE_CERTS in --status counts it).
   if ! dir_has_files "$CERT_STAGE"; then
     log_error "Staging failed: no certificates staged"
     rm -rf "$CERT_STAGE" 2>/dev/null
     unset _sc_src
     return 1
   fi
-  if ! _sc_bad=$(sizes_match "$CERT_STAGE" "$_sc_src" "$USER_CERT_DIR" "$CUSTOM_CERT_DIR"); then
-    log_error "Staging failed: $(printf '%s\n' "$_sc_bad" | head -n 1) was not copied whole (is /data full?)"
-    rm -rf "$CERT_STAGE" 2>/dev/null
-    unset _sc_src _sc_bad
-    return 1
-  fi
-  unset _sc_bad
 
   if ! remove_conflicting_certs "$CERT_STAGE" "$_sc_src"; then
     rm -rf "$CERT_STAGE" 2>/dev/null
@@ -621,7 +664,7 @@ verify_inject() {
       [ -f "$_vi_f" ] && ! user_mark "$_vi_f" || continue
       # Certificates dropped by an exclusion rule are absent from the stage on
       # purpose - they must not count as a verification failure.
-      [ -f "$CERT_STAGE/${_vi_f##*/}" ] || continue
+      cert_in "$_vi_f" "$CERT_STAGE" || continue
       _vi_users=$((_vi_users + 1))
       [ -f "$_vi_store/${_vi_f##*/}" ] && _vi_found=$((_vi_found + 1))
     done
@@ -634,7 +677,7 @@ verify_inject() {
   if [ -d "$CUSTOM_CERT_DIR" ]; then
     for _vi_f in "$CUSTOM_CERT_DIR"/*; do
       [ -f "$_vi_f" ] || continue
-      [ -f "$CERT_STAGE/${_vi_f##*/}" ] || continue
+      cert_in "$_vi_f" "$CERT_STAGE" || continue
       _vi_cust=$((_vi_cust + 1))
       [ -f "$_vi_store/${_vi_f##*/}" ] && _vi_cfound=$((_vi_cfound + 1))
     done
@@ -730,10 +773,31 @@ inject_low() {
     unset _il_ctx _il_new _il_bad
     return 1
   fi
+
+  # A tmpfs that was already there can hold certificates removed since. A stage
+  # that is empty by now (a sync from before the restart) says nothing about them.
+  for _il_f in "$SYSTEM_CERT_DIR"/*; do
+    [ -f "$_il_f" ] || continue
+    [ -f "$CERT_STAGE/${_il_f##*/}" ] && continue
+    dir_has_files "$CERT_STAGE" || { _il_bad="${_il_f##*/}"; break; }
+    rm -f "$_il_f" 2>/dev/null
+    if [ -f "$_il_f" ]; then
+      _il_bad="${_il_f##*/}"
+    else
+      log_debug "Removed stale cert ${_il_f##*/}"
+    fi
+  done
+
   fix_permissions "$SYSTEM_CERT_DIR"
   apply_selinux_context "$_il_ctx" "$SYSTEM_CERT_DIR"
 
-  unset _il_ctx _il_new _il_bad
+  if [ -n "$_il_bad" ]; then
+    log_error "$_il_bad is not staged but still in $SYSTEM_CERT_DIR"
+    write_stats "INJECT_OK=0"
+    unset _il_ctx _il_new _il_bad _il_f
+    return 1
+  fi
+  unset _il_ctx _il_new _il_bad _il_f
   verify_inject
 }
 
@@ -1137,6 +1201,7 @@ sync_store() {
 # Nothing automatic (watcher, poll loop) and no Force Sync injects while the
 # bootloop guard is active: sync_store would escalate to inject_full.
 # DLS_BUSY=1 after a pass skipped because another sync held the lock.
+# DLS_FAILED is the result of the last pass that ran; a skipped one keeps it.
 # do_live_sync [<title>] - with a title (a manual sync) the log separator
 # "=== <time> <title> ===" is written once this pass holds the sync lock, or
 # right before the line that says why it was skipped; at log level 0 right
@@ -1165,6 +1230,7 @@ do_live_sync() {
   log_info "Live sync started"
   sync_store
   _dls_rc=$?
+  DLS_FAILED=$_dls_rc
 
   _dls_n=$(read_stat LIVESYNCS)
   case "$_dls_n" in

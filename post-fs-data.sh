@@ -55,11 +55,16 @@ rm -f "$BLOCK_MARKER" 2>/dev/null
 write_stats "BLOCKED=0"
 
 if [ "$SDK" -le 33 ]; then
+  # After a soft restart a sync can start meanwhile: it would rebuild the stage
+  # this inject reads. No wait: the inject runs without the lock (full /data).
+  _pl=0
+  lock_acquire "$SYNC_LOCK" 0 && _pl=1
   if inject_low; then
     log_info "Injection complete (Android <= 13)"
   else
     log_error "Injection failed (Android <= 13)"
   fi
+  [ "$_pl" = 0 ] || lock_release "$SYNC_LOCK"
 else
   log_info "Android >= 14 - deferring injection to service.sh"
   mkdir -p "$CERT_STAGE" 2>/dev/null

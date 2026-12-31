@@ -4,6 +4,18 @@
 
 SKIPUNZIP=0
 
+# The installer does not look at the exit status of unzip: on a full /data files
+# are cut or missing here, and the reboot would put them in place of a working
+# version. Up here, so that it still runs when this file itself was cut.
+_tuc_bad=$(unzip -l "$ZIPFILE" 2>/dev/null | while read -r _size _date _time _name; do
+  case "$_size" in *[!0-9]*) continue ;; esac
+  case "$_name" in '' | */ | META-INF/*) continue ;; esac
+  [ "$(wc -c 2>/dev/null <"$MODPATH/$_name")" = "$_size" ] || printf '%s ' "$_name"
+done)
+[ -z "$_tuc_bad" ] ||
+  abort "! Not unpacked completely (is /data full?): ${_tuc_bad}- nothing was installed, an installed version stays as it is"
+unset _tuc_bad
+
 print_modname() {
   ui_print " "
   ui_print "****************************"

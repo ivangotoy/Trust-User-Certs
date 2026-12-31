@@ -72,7 +72,7 @@ WATCH_MASK="nwdmyDM"     # cert dirs: create, close_write, delete, moves, self
 WATCH_PARENT_MASK="nydm" # parent: cacerts-added created / deleted / moved
 WATCH_DEBOUNCE=2         # s of quiet after the last event before syncing
 WATCH_MAX_DELAY=10       # s - sync anyway if events never stop
-WATCH_TICK=60            # s - idle wake-up to health-check inotifyd
+WATCH_TICK=60            # s - idle wake-up to health-check inotifyd; pause of a boot start without a lock
 WATCH_RESTART_MAX=5      # unexpected inotifyd deaths allowed ...
 WATCH_RESTART_WINDOW=600 # ... within this many seconds, then poll mode
 POLL_INTERVAL=30         # s between poll-mode fingerprints
@@ -139,6 +139,38 @@ CMD_OD=$(resolve_cmd od)
 CMD_AWK=$(resolve_cmd awk)
 CMD_MD5SUM=$(resolve_cmd md5sum)
 
+# pem_cert <file> - prints the first certificate block of a PEM file, from the
+# first "-" of its BEGIN line to its END line, and nothing else: no private
+# key, no text, no further certificate. Prints nothing if there is none.
+PEM_CERT='\(X509 \)\{0,1\}\(TRUSTED \)\{0,1\}CERTIFICATE-----'
+pem_cert() {
+  # Another BEGIN before the END: that block was cut short, start again. The
+  # END comes first, as a BEGIN can be glued to it (files joined without a
+  # line end). The rest is read to its end: with q, GNU sed adds a line end
+  # to a last line that has none.
+  sed -n ":s
+s/.*-----BEGIN /-----BEGIN /
+/^-----BEGIN $PEM_CERT/!d
+:a
+/-----END $PEM_CERT/{
+s/\(-----END $PEM_CERT$CR*\).*/\1/p
+:e
+n
+be
+}
+/\n.*-----BEGIN /bs
+N
+ba" "$1" 2>/dev/null
+}
+
+# key_only <file> - a file with a private key and no certificate: it never
+# goes into the store, which every app can read.
+key_only() { grep -q -- '-----.*PRIVATE KEY' "$1" 2>/dev/null && [ -z "$(pem_cert "$1")" ]; }
+
+# cert_in <file> <dir> - the stage or store <dir> has a file of that name. For
+# a key_only file that is another certificate, such as the stock one.
+cert_in() { [ -f "$2/${1##*/}" ] && ! key_only "$1"; }
+
 # cert_name_hash <file> - prints the OpenSSL subject_hash_old of a PEM or DER
 # certificate (the <hash> Android expects in the file name <hash>.<n>): the
 # first 4 bytes of MD5 over the DER subject, little-endian. Prints nothing and
@@ -148,7 +180,7 @@ cert_name_hash() {
   [ -f "$1" ] || return 1
   if grep -q -- '-----BEGIN' "$1" 2>/dev/null; then
     [ -n "$CMD_BASE64" ] || return 1
-    _ch_esc=$(sed -n '/-----BEGIN/,/-----END/p' "$1" 2>/dev/null | grep -v -- '-----' |
+    _ch_esc=$(pem_cert "$1" | grep -v -- '-----' |
       tr -d '\r' | $CMD_BASE64 -d 2>/dev/null | $CMD_OD -An -v -tx1 2>/dev/null | _cert_subject_esc)
   else
     _ch_esc=$($CMD_OD -An -v -tx1 "$1" 2>/dev/null | _cert_subject_esc)
@@ -218,7 +250,7 @@ cert_cn() {
   [ -n "$CMD_OD" ] && [ -n "$CMD_AWK" ] && [ -f "$1" ] || return 1
   if grep -q -- '-----BEGIN' "$1" 2>/dev/null; then
     [ -n "$CMD_BASE64" ] || return 1
-    _ccn=$(sed -n '/-----BEGIN/,/-----END/p' "$1" 2>/dev/null | grep -v -- '-----' |
+    _ccn=$(pem_cert "$1" | grep -v -- '-----' |
       tr -d '\r' | $CMD_BASE64 -d 2>/dev/null | $CMD_OD -An -v -tx1 2>/dev/null | _cert_subject_esc cn)
   else
     _ccn=$($CMD_OD -An -v -tx1 "$1" 2>/dev/null | _cert_subject_esc cn)
@@ -910,6 +942,9 @@ write_fail_count() {
   # empty or partial file, which read_fail_count takes as 0 (guard cleared).
   _wf_tmp="$FAIL_FILE.tmp.$$"
   if printf '%s\n' "$1" >"$_wf_tmp" 2>/dev/null && mv -f "$_wf_tmp" "$FAIL_FILE" 2>/dev/null; then
+    # Or a crash right after this loses the count. Not fsync: Android 7 to 9
+    # have none, and under fsync_mode=nobarrier it may not outlast a power cut.
+    sync 2>/dev/null
     unset _wf_tmp
     return 0
   fi
