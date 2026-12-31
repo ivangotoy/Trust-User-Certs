@@ -200,6 +200,18 @@ test_uninstall_leaves_the_mount_below_its_overlay() {
   lv_one_mount_left "not in use"
 }
 
+# A second, lazy try is only for the store that was refused: on the other one
+# it takes the mount below.
+test_uninstall_leaves_the_mounts_below_when_one_overlay_is_in_use() {
+  for busy in apex system; do
+    lv_two_mounts
+    case "$busy" in apex) TUC_BUSY=$TUC_APEX ;; *) TUC_BUSY=$TUC_SYS ;; esac
+    export TUC_BUSY
+    lv_uninstall "$busy in use"
+    lv_one_mount_left "$busy in use"
+  done
+}
+
 # The normal removal: at that boot nothing is mounted yet. The second run also
 # finds no data dir.
 test_uninstall_without_an_overlay_touches_no_store() {
