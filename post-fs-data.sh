@@ -17,9 +17,10 @@ esac
 # $USER_CERT_DIR is NOT created here: a root-owned cacerts-added stops Android
 # (KeyChain runs as uid system) from adding the first user certificate.
 mkdir -p "$DATA_DIR" "$LOG_DIR" "$LOCK_DIR" "$CUSTOM_CERT_DIR" 2>/dev/null
-# Temp files of a run killed between its write and its mv. Nothing else runs
+# Temp files of a run killed before it moved or removed them. Nothing else runs
 # this early, so none of them belongs to a live writer.
-rm -f "$FAIL_FILE".tmp.* "$STATS_FILE".tmp.* "$CONFIG_FILE".tmp.* "$SYNC_STATE_FILE".tmp.* 2>/dev/null
+rm -f "$FAIL_FILE".tmp.* "$STATS_FILE".tmp.* "$CONFIG_FILE".tmp.* "$SYNC_STATE_FILE".tmp.* \
+  "$DATA_DIR"/stage_pem.* "$DATA_DIR"/store_prev.* 2>/dev/null
 # The first boot of a version starts with the stats its installer left.
 [ -f "$STATS_FILE.new" ] && mv -f "$STATS_FILE.new" "$STATS_FILE" 2>/dev/null
 
