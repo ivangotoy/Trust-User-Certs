@@ -143,11 +143,11 @@ test_a_stage_file_md5sum_cannot_read_is_still_compared() {
     store=$TUC_SYS
     [ "$sdk" = 34 ] && store=$TUC_APEX
     mkdir -p "$TUC_DATA/certs"
-    printf 'AAAA\n' >"$TUC_DATA/certs/cust.0"
+    cat "$TUC_REPO/tests/fixtures/renewed-ca-old.pem" >"$TUC_DATA/certs/cust.0"
     out=$(run_mod service.sh --force-inject | tail -n 1)
     assert_eq "$out" "rc=0" "SDK $sdk: first inject"
-    assert_eq "$(cat "$store/cust.0")" "AAAA" "SDK $sdk: precondition: first version live"
-    printf 'BBBB\n' >"$TUC_DATA/certs/cust.0"
+    cmp -s "$store/cust.0" "$TUC_REPO/tests/fixtures/renewed-ca-old.pem" || fail "SDK $sdk: precondition: first version live"
+    cat "$TUC_REPO/tests/fixtures/renewed-ca-new.pem" >"$TUC_DATA/certs/cust.0"
     # md5sum of the stage's cust.0 fails; every other call is the real one.
     printf '%s\n' '#!/bin/sh' '[ $# -eq 0 ] && exec md5sum' 'rc=0' 'for a in "$@"; do' \
       '  case "$a" in */cert_stage/cust.0) echo "md5sum: $a: I/O error" >&2; rc=1; continue ;; esac' \
@@ -156,6 +156,6 @@ test_a_stage_file_md5sum_cannot_read_is_still_compared() {
     printf 'CMD_MD5SUM="$R/md5sum"\n' >"$TUC_ROOT/hooks.sh"
     out=$(run_mod service.sh --sync)
     assert_eq "$out" "rc=0" "SDK $sdk: sync rc"
-    assert_eq "$(cat "$store/cust.0")" "BBBB" "SDK $sdk: changed certificate in the store"
+    cmp -s "$store/cust.0" "$TUC_REPO/tests/fixtures/renewed-ca-new.pem" || fail "SDK $sdk: changed certificate in the store"
   done
 }

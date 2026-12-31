@@ -155,13 +155,13 @@ test_cut_copy_of_a_same_size_change_fails_the_sync() {
     mode=truncate
     [ "$sdk" = "${sdk%u}" ] || dest=store_prev mode=
     mkdir -p "$TUC_DATA/certs"
-    printf 'AAAA\n' >"$TUC_DATA/certs/cust.0"
+    cat "$TUC_REPO/tests/fixtures/renewed-ca-old.pem" >"$TUC_DATA/certs/cust.0"
     out=$(run_mod service.sh --force-inject | tail -n 1)
     assert_eq "$out" "rc=0" "SDK $sdk: first inject"
-    printf 'BBBB\n' >"$TUC_DATA/certs/cust.0"
+    cat "$TUC_REPO/tests/fixtures/renewed-ca-new.pem" >"$TUC_DATA/certs/cust.0"
     out=$(TUC_CP_FAIL_DEST=$dest TUC_CP_FAIL_MODE=$mode run_mod service.sh --sync)
     assert_eq "$out" "rc=1" "SDK $sdk: sync rc"
-    assert_eq "$(cat "$store/cust.0" 2>/dev/null)" "AAAA" "SDK $sdk: previous file whole"
+    cmp -s "$store/cust.0" "$TUC_REPO/tests/fixtures/renewed-ca-old.pem" || fail "SDK $sdk: previous file whole"
   done
 }
 
