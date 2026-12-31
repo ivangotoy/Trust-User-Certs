@@ -92,7 +92,7 @@ The other two options in *Install a certificate* - *VPN & app user certificate* 
 
 ## UI
 
-- **Module status** - `WORKING` / `READY` / `PARTIAL` / `NOT WORKING` / `BLOCKED`, store certificate count, trusted user certificates, trusted custom certificates, fail counter
+- **Module status** - `WORKING` / `READY` / `PARTIAL` / `FAILED` / `NOT WORKING` / `BLOCKED`, store certificate count, trusted user certificates, trusted custom certificates, fail counter
 - **Certificates** - every user and custom certificate (PEM or DER) with its file name and format, subject, issuer, validity dates, serial, source badge, and whether it actually reached the system store. A file named wrong for Android gets a *wrong file name* tag with the name it needs
 - **Live Sync** - toggle that starts and stops the watcher immediately, plus mode (event-driven / polling), PID, sync count and restarts
 - **Log level** - errors only / normal / verbose
@@ -172,6 +172,8 @@ PIDs from a file are never trusted on their own: a process counts as the watcher
 /data/adb/trust-user-certs/          (mode 0700, survives updates)
 ├── config              - LIVE_SYNC, LOG_LEVEL
 ├── stats               - runtime state (watcher mode and PID, sync counts, INJECT_OK)
+├── stats.failed        - present after a failed sync or inject, until one succeeds
+├── stats.new           - fresh stats of an update, used from the next boot on
 ├── boot_fail_count     - bootloop protection counter
 ├── blocked             - present while the bootloop guard is active
 ├── certs/              - your custom certificates
@@ -272,6 +274,9 @@ The trust store is not overlaid. Check the service log for `Verify FAILED`; the 
 
 **Status shows PARTIAL**
 The overlay is active but not every user or custom certificate is trusted: one did not reach the store, or it has a wrong file name (Android ignores it, the card is tagged *wrong file name* and shows the right name). The certificate list marks which one; the Action button names it too. A certificate dropped by an exclusion rule is labelled *excluded by rule* and does not count as a failure.
+
+**Status shows FAILED**
+The overlay is active, but the last sync or inject did not succeed: a removed certificate can still be trusted, or apps may not see the store. The service log says why. It goes away with the next sync or inject that succeeds.
 
 **Status shows BLOCKED**
 The bootloop guard tripped after three boots that did not complete. Until it is lifted nothing injects on its own: Live Sync and Force Sync skip, only Force Inject (which lifts the guard when it succeeds) injects. Press Reset Fail Counter, or:

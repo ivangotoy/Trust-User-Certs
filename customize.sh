@@ -101,7 +101,9 @@ Guard Personal Intermediate
 EOF
 
   # ── Fresh runtime state ───────────────────────────────────────────────────
-  cat >"$STATS_FILE" <<'EOF'
+  # Until the reboot the stats describe the version that still runs: the fresh
+  # ones wait beside them for post-fs-data.sh.
+  cat >"$STATS_FILE.new" <<'EOF'
 LIVESYNC_PID=0
 LIVESYNC_STATUS=stopped
 LIVESYNC_MODE=
@@ -111,10 +113,12 @@ LAST_INJECT=0
 INJECT_OK=0
 BLOCKED=0
 EOF
+  [ -f "$STATS_FILE" ] || mv -f "$STATS_FILE.new" "$STATS_FILE"
 
   echo "0" >"$FAIL_FILE"
   # The bootloop guard's marker goes with the counter (see post-fs-data.sh).
   rm -f "$DATA_DIR/blocked" 2>/dev/null
+  grep -q '^BLOCKED=1' "$STATS_FILE" && sed -i 's/^BLOCKED=1/BLOCKED=0/' "$STATS_FILE"
   rm -rf "$LOCK_DIR"/*.lock 2>/dev/null
   # A staging dir still mounted can be the tmpfs bound over the trust store
   # (see uninstall.sh): unmounted first, never deleted while mounted.

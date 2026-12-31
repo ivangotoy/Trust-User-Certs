@@ -660,7 +660,7 @@ cmd_status() {
   printf 'FAIL=%s\n' "$(read_fail_count)"
   printf 'FAIL_LIMIT=%s\n' "$FAIL_LIMIT"
   printf 'BLOCKED=%s\n' "$(guard_blocked && echo 1 || echo 0)"
-  printf 'INJECT_OK=%s\n' "$(read_stat INJECT_OK)"
+  printf 'INJECT_OK=%s\n' "$([ -f "$STATS_FILE.failed" ] && echo 0 || read_stat INJECT_OK)"
   printf 'LAST_INJECT=%s\n' "$(read_stat LAST_INJECT)"
   printf 'LIVE_SYNC=%s\n' "$(read_cfg LIVE_SYNC)"
   printf 'LOG_LEVEL=%s\n' "$(read_cfg LOG_LEVEL)"

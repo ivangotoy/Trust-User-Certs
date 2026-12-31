@@ -864,6 +864,10 @@ async function refreshStatus() {
     state = 'partial';
     text = 'BLOCKED';
     document.getElementById('statusLabel').textContent = 'bootloop guard active';
+  } else if (mounted && storeN > 0 && userOk && customOk && st.INJECT_OK === '0') {
+    state = 'partial';
+    text = 'FAILED';
+    document.getElementById('statusLabel').textContent = 'last sync or inject failed';
   } else if (mounted && storeN > 0 && userOk && customOk) {
     state = 'working';
     text = (expected + cexpected) > 0 ? 'WORKING' : 'READY';

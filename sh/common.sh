@@ -870,6 +870,12 @@ read_stat() {
 # write_stats KEY=VALUE [KEY=VALUE ...] - one locked read-modify-write for all
 # keys, so the watcher and a UI-triggered sync can never clobber each other.
 write_stats() {
+  # A failed sync or inject is also an empty file, like the guard's marker: with
+  # /data full the old INJECT_OK=1 stays in the stats.
+  case "$1" in
+    INJECT_OK=0) { printf '' >"$STATS_FILE.failed"; } 2>/dev/null ;;
+    INJECT_OK=1) rm -f "$STATS_FILE.failed" 2>/dev/null ;;
+  esac
   lock_acquire "$STATS_LOCK" 5 || {
     log_debug "stats lock busy, dropping: $*"
     return 1

@@ -20,6 +20,8 @@ mkdir -p "$DATA_DIR" "$LOG_DIR" "$LOCK_DIR" "$CUSTOM_CERT_DIR" 2>/dev/null
 # Temp files of a run killed between its write and its mv. Nothing else runs
 # this early, so none of them belongs to a live writer.
 rm -f "$FAIL_FILE".tmp.* "$STATS_FILE".tmp.* "$CONFIG_FILE".tmp.* "$SYNC_STATE_FILE".tmp.* 2>/dev/null
+# The first boot of a version starts with the stats its installer left.
+[ -f "$STATS_FILE.new" ] && mv -f "$STATS_FILE.new" "$STATS_FILE" 2>/dev/null
 
 _load_log_level
 log_rotate
