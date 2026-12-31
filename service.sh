@@ -675,7 +675,10 @@ cmd_status() {
   printf 'FAIL=%s\n' "$(read_fail_count)"
   printf 'FAIL_LIMIT=%s\n' "$FAIL_LIMIT"
   printf 'BLOCKED=%s\n' "$(guard_blocked && echo 1 || echo 0)"
-  printf 'INJECT_OK=%s\n' "$([ -f "$STATS_FILE.failed" ] && echo 0 || read_stat INJECT_OK)"
+  # A 0 without the marker is the installer's, or older than a good inject that
+  # had no room for its result (write_stats).
+  if [ -f "$STATS_FILE.failed" ]; then _cs_ok=0; else _cs_ok=$(read_stat INJECT_OK); [ "$_cs_ok" != 0 ] || _cs_ok=""; fi
+  printf 'INJECT_OK=%s\n' "$_cs_ok"
   printf 'LAST_INJECT=%s\n' "$(read_stat LAST_INJECT)"
   printf 'LIVE_SYNC=%s\n' "$(read_cfg LIVE_SYNC)"
   printf 'LOG_LEVEL=%s\n' "$(read_cfg LOG_LEVEL)"

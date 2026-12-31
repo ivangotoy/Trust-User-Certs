@@ -91,6 +91,11 @@ EOF
   # ── Exclusion rules ───────────────────────────────────────────────────────
   # Certificates matched here are dropped from the system trust store.
   # An empty file is not the user's: a full /data leaves one behind.
+  for _tuc_f in "$EXCLUDE_HASH_FILE" "$EXCLUDE_SUBJ_FILE"; do
+    if [ -f "$_tuc_f" ] && [ ! -s "$_tuc_f" ]; then
+      ui_print "- ${_tuc_f##*/} is empty: writing the default rules (a comment line keeps them out)"
+    fi
+  done
   [ -s "$EXCLUDE_HASH_FILE" ] || cat >"$EXCLUDE_HASH_FILE" <<'EOF' || _tuc_lost=1
 # One subject hash per line (the part before ".0"). Lines starting with # are ignored.
 47ec1af8
@@ -104,7 +109,7 @@ EOF
 
   [ -z "$_tuc_lost" ] ||
     ui_print "! Default settings or rules could not be written (is /data full?): free some space and install again"
-  unset _tuc_lost
+  unset _tuc_lost _tuc_f
 
   # ── Fresh runtime state ───────────────────────────────────────────────────
   # Until the reboot the stats describe the version that still runs: the fresh
@@ -119,7 +124,7 @@ LAST_INJECT=0
 INJECT_OK=0
 BLOCKED=0
 EOF
-  [ -f "$STATS_FILE" ] || mv -f "$STATS_FILE.new" "$STATS_FILE"
+  [ -s "$STATS_FILE" ] || mv -f "$STATS_FILE.new" "$STATS_FILE"
 
   echo "0" >"$FAIL_FILE"
   # The bootloop guard's marker goes with the counter (see post-fs-data.sh).
