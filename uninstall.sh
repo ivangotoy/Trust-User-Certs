@@ -30,9 +30,10 @@ fi
 
 # Unmount the overlay on these two paths. At a normal boot that removes the module
 # nothing has mounted it yet, but a late load repeated in the same session or
-# a manager that runs this script at once can find it mounted.
-umount /apex/com.android.conscrypt/cacerts 2>/dev/null
-umount /system/etc/security/cacerts 2>/dev/null
+# a manager that runs this script at once can find it mounted. While an app has
+# a certificate open the plain umount is refused as busy; -l detaches it then.
+umount /apex/com.android.conscrypt/cacerts 2>/dev/null || umount -l /apex/com.android.conscrypt/cacerts 2>/dev/null
+umount /system/etc/security/cacerts 2>/dev/null || umount -l /system/etc/security/cacerts 2>/dev/null
 
 rm -rf "$DATA_DIR"
 # /data/local/tmp/cert (the pre-v3 drop-in dir): the module never imported

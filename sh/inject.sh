@@ -766,8 +766,13 @@ inject_low() {
     log_error "Copy into $SYSTEM_CERT_DIR incomplete: $_il_bad (is the tmpfs full?)"
     # A tmpfs this run mounted goes again, so the stock store shows; stock
     # files in one that was already there were left untouched.
-    if [ "$_il_new" = 1 ] && umount "$SYSTEM_CERT_DIR" 2>/dev/null; then
-      log_warn "tmpfs removed again - the stock trust store is back"
+    # An app may hold a file there open: a busy tmpfs goes lazily.
+    if [ "$_il_new" = 1 ]; then
+      if umount "$SYSTEM_CERT_DIR" 2>/dev/null || umount -l "$SYSTEM_CERT_DIR" 2>/dev/null; then
+        log_warn "tmpfs removed again - the stock trust store is back"
+      else
+        log_error "The tmpfs on $SYSTEM_CERT_DIR cannot be unmounted - the incomplete set stays over the stock trust store"
+      fi
     fi
     write_stats "INJECT_OK=0"
     unset _il_ctx _il_new _il_bad
@@ -828,23 +833,29 @@ unmount_apex_overlay() {
   # otherwise every re-inject stacks another mount on top of the previous one.
   # One nsenter per namespace that has one of them, NS_JOBS at a time.
   if [ -n "$CMD_NSENTER" ]; then
-    _ua_ns=$(ns_pids)
-    _ua_vd=""
-    [ -n "$_ua_ver" ] && _ua_vd="$_ua_ver/cacerts"
-    # shellcheck disable=SC2086 # pid lists are split on purpose
-    _ua_todo=" $(pids_with_mount "$APEX_CONSCRYPT_DIR" $_ua_ns | tr '\n' ' ') "
-    if [ -n "$_ua_vd" ]; then
+    # Twice: an app forked before its zygote lost the old set took it along and
+    # is in no list yet. The zygotes are bare after the first pass, so no more
+    # can follow; mostly the second one finds nothing and is only the listing.
+    for _ua_i in 1 2; do
+      _ua_ns=$(ns_pids)
+      _ua_vd=""
+      [ -n "$_ua_ver" ] && _ua_vd="$_ua_ver/cacerts"
+      # shellcheck disable=SC2086 # pid lists are split on purpose
+      _ua_todo=" $(pids_with_mount "$APEX_CONSCRYPT_DIR" $_ua_ns | tr '\n' ' ') "
+      if [ -n "$_ua_vd" ]; then
+        # shellcheck disable=SC2086
+        for _ua_pid in $(pids_with_mount "$_ua_vd" $_ua_ns); do
+          case "$_ua_todo" in *" $_ua_pid "*) ;; *) _ua_todo="$_ua_todo$_ua_pid " ;; esac
+        done
+      fi
       # shellcheck disable=SC2086
-      for _ua_pid in $(pids_with_mount "$_ua_vd" $_ua_ns); do
+      for _ua_pid in $(pids_with_mount "$SYSTEM_CERT_DIR" $_ua_ns); do
         case "$_ua_todo" in *" $_ua_pid "*) ;; *) _ua_todo="$_ua_todo$_ua_pid " ;; esac
       done
-    fi
-    # shellcheck disable=SC2086
-    for _ua_pid in $(pids_with_mount "$SYSTEM_CERT_DIR" $_ua_ns); do
-      case "$_ua_todo" in *" $_ua_pid "*) ;; *) _ua_todo="$_ua_todo$_ua_pid " ;; esac
+      case "$_ua_todo" in *[0-9]*) ;; *) break ;; esac
+      ns_run "$LOCK_DIR/ns_unmount.$$" "$_ua_todo" ns_unmount_all "$APEX_CONSCRYPT_DIR" "$_ua_vd" "$SYSTEM_CERT_DIR"
+      rm -f "$LOCK_DIR/ns_unmount.$$"
     done
-    ns_run "$LOCK_DIR/ns_unmount.$$" "$_ua_todo" ns_unmount_all "$APEX_CONSCRYPT_DIR" "$_ua_vd" "$SYSTEM_CERT_DIR"
-    rm -f "$LOCK_DIR/ns_unmount.$$"
   fi
   unset _ua_ver _ua_i _ua_pid _ua_ns _ua_vd _ua_todo
   return 0
@@ -939,7 +950,7 @@ pids_without_overlay() {
 # ns_bind_missing <versioned dir or ""> - binds $TEMP_MOUNT in every namespace
 # of init, the zygotes and their children that has no overlay yet on the trust
 # store or on $SYSTEM_CERT_DIR, and trims stacked mounts. Sets NB_OK (bound
-# now), NB_HAD (had both) and NB_FAIL.
+# now), NB_HAD (had both) and NB_FAIL (failed, or without a result).
 ns_bind_missing() {
   NB_OK=0
   NB_HAD=0
@@ -959,20 +970,21 @@ ns_bind_missing() {
   for _nb_pid in $_nb_ns; do
     case "$_nb_has$_nb_shas" in
       *" $_nb_pid "*" $_nb_pid "*) NB_HAD=$((NB_HAD + 1)) ;;
-      *) _nb_todo="$_nb_todo $_nb_pid" ;;
+      *) _nb_todo="$_nb_todo $_nb_pid" NB_FAIL=$((NB_FAIL + 1)) ;;
     esac
   done
   if [ -n "$_nb_todo" ]; then
     _nb_res="$LOCK_DIR/ns_bind.$$"
     ns_run "$_nb_res" "$_nb_todo" ns_bind "$_nb_probe" "$1"
+    [ -f "$_nb_res" ] && [ -s "$_nb_res" ] ||
+      log_warn "The results of the namespace binds could not be written to $_nb_res (is /data full?) - they count as failed until seen"
     while read -r _nb_pid _nb_rc; do
       if [ "$_nb_rc" = 0 ]; then
-        NB_OK=$((NB_OK + 1))
+        NB_OK=$((NB_OK + 1)) NB_FAIL=$((NB_FAIL - 1))
       else
-        NB_FAIL=$((NB_FAIL + 1))
         log_debug "namespace bind failed for pid $_nb_pid"
       fi
-    done <"$_nb_res"
+    done 2>/dev/null <"$_nb_res"
     rm -f "$_nb_res"
   fi
   # Safety net: a bind can still propagate into a namespace handled before
@@ -1206,9 +1218,9 @@ sync_store() {
 # "=== <time> <title> ===" is written once this pass holds the sync lock, or
 # right before the line that says why it was skipped; at log level 0 right
 # before the pass's first error (LOG_SEP_DUE). A failed pass ends with
-# the error "Live sync failed (rc=N)" while it still holds the lock, so no
-# other sync can log between the two lines (action.sh prints the errors of a
-# failed manual sync from there).
+# the error "Live sync failed (rc=N)" while it still holds the lock (if /data had
+# room for one), so no other sync can log between the two lines (action.sh
+# prints the errors of a failed manual sync from there).
 do_live_sync() {
   DLS_BUSY=0
   if guard_blocked; then
@@ -1216,7 +1228,9 @@ do_live_sync() {
     log_warn "Live sync skipped - the bootloop guard is active; Force Inject or service.sh --reset-fail lifts it"
     return 1
   fi
-  if ! lock_acquire "$SYNC_LOCK" 20; then
+  lock_acquire "$SYNC_LOCK" 20
+  _dls_lock=$?
+  if [ "$_dls_lock" = 1 ]; then
     [ -n "${1:-}" ] && log_sep "$1"
     log_warn "Live sync skipped - another sync is still running"
     DLS_BUSY=1
@@ -1228,8 +1242,15 @@ do_live_sync() {
     [ "$LOG_LEVEL_VAL" -ge 1 ] || LOG_SEP_DUE="$1"
   fi
   log_info "Live sync started"
-  sync_store
-  _dls_rc=$?
+  if [ "$_dls_lock" = 0 ]; then
+    sync_store
+    _dls_rc=$?
+  else
+    # Nobody else runs: a failed sync, not one skipped for a held lock.
+    log_error "Cannot write $SYNC_LOCK/pid (is /data full?)"
+    write_stats "INJECT_OK=0"
+    _dls_rc=1
+  fi
   DLS_FAILED=$_dls_rc
 
   _dls_n=$(read_stat LIVESYNCS)
@@ -1244,7 +1265,7 @@ do_live_sync() {
     log_error "Live sync failed (rc=$_dls_rc)"
   fi
   LOG_SEP_DUE=""
-  lock_release "$SYNC_LOCK"
-  unset _dls_n
+  [ "$_dls_lock" != 0 ] || lock_release "$SYNC_LOCK"
+  unset _dls_n _dls_lock
   return $_dls_rc
 }
