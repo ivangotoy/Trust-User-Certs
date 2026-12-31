@@ -239,7 +239,7 @@ Lines starting with `#` are ignored. Both files ship with a rule for AdGuard's p
 
 ## Command line
 
-`service.sh` is the same interface the WebUI uses, so everything the UI does can be done from a terminal:
+`service.sh` is the same interface the WebUI uses, so everything the UI does can be done from a terminal. A root shell can have a mount view of its own (by default that of the terminal app), and what is mounted there no other app sees: the commands that mount, `--status` and `--certs` therefore run in the view of process 1, entered with `nsenter`. If that is not possible, the ones that mount do nothing and end with `rc=1` and the reason; `--status` and `--certs` show the store as that shell sees it.
 
 ```sh
 su -c 'sh /data/adb/modules/trust-user-certs/service.sh --status'  # key=value status dump

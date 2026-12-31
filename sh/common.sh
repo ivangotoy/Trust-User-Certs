@@ -549,6 +549,23 @@ ns_run() {
 # ns_has_mount <pid> <dir> - <dir> is a mount point in that process's namespace.
 ns_has_mount() { grep -q " $2 " "$PROC_DIR/$1/mountinfo" 2>/dev/null; }
 
+# enter_init_view <script> [args] - a root shell can have a mount view of its own
+# (the default of su is that of the calling app): what it mounts no other app
+# sees. There the script starts again in the view of process 1. Returns 0 in that
+# view already, or if a link cannot be read, and 1 if there is no way into it.
+enter_init_view() {
+  _iv_own=$(readlink "$PROC_DIR/self/ns/mnt" 2>/dev/null)
+  _iv_init=$(readlink "$PROC_DIR/1/ns/mnt" 2>/dev/null)
+  [ -n "$_iv_own" ] && [ -n "$_iv_init" ] && [ "$_iv_own" != "$_iv_init" ] || return 0
+  # Tried with true: a failed exec would end the script. TUC_MOVED: an nsenter
+  # that changes nothing must not start it again without end.
+  [ -n "$CMD_NSENTER" ] && [ -z "${TUC_MOVED:-}" ] &&
+    $CMD_NSENTER --mount="$PROC_DIR/1/ns/mnt" -- true 2>/dev/null || return 1
+  export TUC_MOVED=1
+  # The shell of the boot (busybox ash), as in cmd_watch_start.
+  exec $CMD_NSENTER --mount="$PROC_DIR/1/ns/mnt" -- ${BUSYBOX:+"$BUSYBOX"} sh "$@"
+}
+
 # pids_with_stacked_mount <dir> <pid>... - those with more than one mount on
 # <dir>: one grep -c over all their mountinfo files.
 pids_with_stacked_mount() {

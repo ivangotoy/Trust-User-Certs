@@ -937,6 +937,26 @@ usage() {
 }
 
 # ── Dispatch ──────────────────────────────────────────────────────────────────
+# to_init_view <arguments> - what mounts, or shows what the apps see, runs in the
+# view of process 1 (enter_init_view). --watch-start and --config start a --watch.
+# The boot flow stays: a root manager's daemon may have a view of its own.
+to_init_view() {
+  case "$1" in
+    --force-inject | --sync | --live-sync-trigger | --watch | --status | --certs) ;;
+    *) return 0 ;;
+  esac
+  enter_init_view "$MODDIR/service.sh" "$@" && return 0
+  # Reading still works from here.
+  case "$1" in --status | --certs) return 0 ;; esac
+  # Under the title action.sh looks for, at every log level.
+  LOG_SEP_DUE="Manual sync"
+  _tv_no="This root shell has a mount view of its own and cannot enter that of process 1 (nsenter is missing or was refused) - nothing done, as no other app would see it"
+  log_error "$_tv_no"
+  printf '%s\n' "$_tv_no" "rc=1"
+  exit 1
+}
+to_init_view "$@"
+
 case "$1" in
   --status) cmd_status ;;
   --certs) cmd_certs ;;

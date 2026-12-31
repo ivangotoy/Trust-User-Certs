@@ -20,6 +20,11 @@ esac
 MODDIR=$(cd "$MODDIR" 2>/dev/null && pwd) || MODDIR="/data/adb/modules/trust-user-certs"
 SVC="$MODDIR/service.sh"
 
+# The lists below look into the store too. Without a way into the view of
+# process 1 the sync says so.
+. "$MODDIR/sh/common.sh"
+enter_init_view "$MODDIR/action.sh" "$@"
+
 # cn_of <file> - " (<common name>)" for a list line, or nothing (no CN, or
 # no tool to read it). Only in the listing subshells, which source common.sh.
 cn_of() { _cn=$(cert_cn "$1") && printf ' (%s)' "$_cn"; }
