@@ -637,9 +637,13 @@ pid_is() {
   grep -q -F -- "$2" "/proc/$1/cmdline" 2>/dev/null
 }
 
+# pid_text <file> - what <file> holds. A lock taken on a full /data has its pid
+# as the target of a link (lock_acquire).
+pid_text() { cat "$1" 2>/dev/null || readlink "$1" 2>/dev/null; }
+
 # read_pid_file <file> - prints the number in <file>, or 0.
 read_pid_file() {
-  _rp=$(cat "$1" 2>/dev/null)
+  _rp=$(pid_text "$1")
   case "$_rp" in
     '' | *[!0-9]*) _rp=0 ;;
   esac
@@ -763,8 +767,8 @@ _lock_drop() {
   return 1
 }
 
-# lock_acquire <lockdir> [timeout_seconds] - 1: held by another or not made, 2: no
-# room for the pid (full /data). A lock without a pid would keep nobody out.
+# lock_acquire <lockdir> [timeout_seconds] - 1: held by another or not made, 2: the
+# pid could not be stored at all. A lock without a pid would keep nobody out.
 lock_acquire() {
   _lk_path="$1"
   _lk_timeout="${2:-10}"
@@ -778,11 +782,11 @@ lock_acquire() {
       # timeout (an empty file is none), it is moved aside (only one waiter
       # wins the mv) and removed with rmdir, which fails if a pid appeared
       # after all; then it is handed back.
-      if [ ! -s "$_lk_path/pid" ]; then
+      if [ -z "$(pid_text "$_lk_path/pid")" ]; then
         _lk_tmp="${_lk_path%.lock}.stale$$.lock"
         rm -rf "$_lk_tmp" 2>/dev/null
         if mv "$_lk_path" "$_lk_tmp" 2>/dev/null; then
-          [ -s "$_lk_tmp/pid" ] || rm -f "$_lk_tmp/pid" 2>/dev/null
+          [ -n "$(pid_text "$_lk_tmp/pid")" ] || rm -f "$_lk_tmp/pid" 2>/dev/null
           if rmdir "$_lk_tmp" 2>/dev/null; then
             mkdir "$_lk_path" 2>/dev/null && break
           elif [ ! -e "$_lk_path" ]; then
@@ -793,14 +797,17 @@ lock_acquire() {
       unset _lk_path _lk_timeout _lk_i _lk_owner _lk_tmp
       return 1
     fi
-    _lk_owner=$(cat "$_lk_path/pid" 2>/dev/null)
+    _lk_owner=$(pid_text "$_lk_path/pid")
     if [ -n "$_lk_owner" ] && ! lock_owner_alive "$_lk_owner"; then
       _lock_drop "$_lk_path"
       continue
     fi
     sleep 1
   done
-  if ! echo "$$" >"$_lk_path/pid" 2>/dev/null; then
+  # No block left for a file: the inode of a link holds a short target itself. The
+  # sync must go on then, or a removed certificate stays trusted.
+  if ! echo "$$" >"$_lk_path/pid" 2>/dev/null &&
+    ! { rm -f "$_lk_path/pid" && ln -s "$$" "$_lk_path/pid"; } 2>/dev/null; then
     lock_release "$_lk_path"
     unset _lk_path _lk_timeout _lk_i _lk_owner _lk_tmp
     return 2
@@ -815,7 +822,7 @@ lock_release() { rm -rf "$1" 2>/dev/null; return 0; }
 # cleared here, so a crashed sync can never disable Live Sync permanently).
 lock_is_held() {
   [ -d "$1" ] || return 1
-  _lh_owner=$(cat "$1/pid" 2>/dev/null)
+  _lh_owner=$(pid_text "$1/pid")
   if [ -n "$_lh_owner" ] && ! lock_owner_alive "$_lh_owner"; then
     _lock_drop "$1"
     unset _lh_owner
