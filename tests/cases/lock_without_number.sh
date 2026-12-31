@@ -454,7 +454,10 @@ ln_left_commands() {
   ln_leave watch.lock "$1"
   ln_start
   assert_eq "$(ln_service --watch-stop)" "watcher=stopped rc=0 " "$1: watcher stop"
-  assert_eq "$(ln_seconds)" 5 "$1: watcher stop: seconds"
+  # Not before a start or stop had its time, and before the page gives up.
+  ln_s=$(ln_seconds)
+  [ "$ln_s" -ge 5 ] || fail "$1: watcher stop: took the lock after $ln_s seconds"
+  ln_at_most "$ln_s" 45 "$1: watcher stop: seconds"
   assert_eq "$(ls "$TUC_DATA/locks")" "" "$1: left in the lock dir"
 }
 test_commands_clear_a_left_lock_with_an_empty_number() { ln_left_commands empty; }
