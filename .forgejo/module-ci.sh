@@ -11,8 +11,9 @@
 #                                   -> push mirror sync request
 # The release step runs this script and the config as fetched from the dispatched
 # commit, never the copies in the build workspace. A failure before publish
-# deletes the draft once the forge confirms it is still one (a lost reply to the
-# draft request is logged instead). The release builds the dispatched commit as it is: upstream
+# deletes the draft once the forge confirms it is still one, and the tag a refused publish
+# left (a lost reply to the draft or the publish request is logged instead).
+# The release builds the dispatched commit as it is: upstream
 # commits that are not in it stop the build (merge and review them in main first), so no
 # upstream code reaches a release unreviewed.
 #
@@ -209,11 +210,15 @@ trap 'rm -rf "$AUTH_DIR"' EXIT
 AUTH_H="$AUTH_DIR/header"
 (umask 077; printf 'Authorization: token %s\n' "$RELEASE_TOKEN" > "$AUTH_H")
 auth() { printf 'Authorization: token %s' "$RELEASE_TOKEN"; }
-# Only reads are retried: a retried POST/PATCH/DELETE can repeat a change the forge made
+# Only reads are retried: a retried POST/PATCH/DELETE can repeat a change the forge made. Their answer goes
+# through a file, which curl empties before the next try: a pipe would keep the text of the refused one too
 api() {
-    local m="$1" p="$2" r=""; shift 2
-    case "$m" in GET|HEAD) r="--retry 3" ;; esac
-    curl -sS --connect-timeout 30 --max-time 600 --fail-with-body $r -X "$m" -H "@$AUTH_H" "$@" "$API$p"
+    local m="$1" p="$2" body="$AUTH_DIR/body" rc=0; shift 2
+    : > "$body"
+    case "$m" in GET|HEAD) set -- --retry 3 --retry-all-errors --output "$body" "$@" ;; esac
+    curl -sS --connect-timeout 30 --max-time 600 --fail-with-body -X "$m" -H "@$AUTH_H" "$@" "$API$p" || rc=$?
+    cat "$body"
+    return "$rc"
 }
 http_code() { curl -sS --connect-timeout 30 --max-time 600 -o /dev/null -w '%{http_code}' -H "@$AUTH_H" "$API$1"; }
 git_auth() {
@@ -344,10 +349,20 @@ cleanup() {
     fi
     if [ "$rc" -ne 0 ] && [ -n "$RELEASE_ID" ] && [ "$PUBLISHED" != 1 ]; then
         # a publish PATCH whose reply was lost may still have been applied: delete only a confirmed draft
-        draft="$(api GET "/releases/$RELEASE_ID" | jget draft || true)"
+        draft="$(api GET "/releases/$RELEASE_ID" | jget draft || true)" tag=""
+        # after the publish request only when the forge itself refused it: behind a 502/504 of a proxy or a lost
+        # answer it may still finish it. It makes the tag first: one at the built commit is this run's (there was
+        # none before the draft) and goes too, or the next release would take it for the previous one
+        if [ "$draft" = True ] && [ -e "$AUTH_DIR/publish" ]; then
+            case "$(cat "$AUTH_DIR/publish")" in
+                500|4??) tag="$(git_auth ls-remote origin "refs/tags/$TAG")" || draft="True, tag $TAG unreadable" ;;
+                *) draft="True, the forge may still publish $TAG" ;;
+            esac
+        fi
         if [ "$draft" = True ]; then
             log "failure before publish: deleting draft release $RELEASE_ID"
-            api DELETE "/releases/$RELEASE_ID" >/dev/null || true
+            { api DELETE "/releases/$RELEASE_ID" && { [ "${tag%%[[:space:]]*}" != "$SRC_SHA" ] || api DELETE "/tags/$TAG"; }; } >/dev/null \
+                || log "failure: release $RELEASE_ID or its tag $TAG may still be there: check both by hand"
         else
             log "failure: release $RELEASE_ID not deleted (draft state '${draft:-unreadable}'): check it by hand"
         fi
@@ -421,7 +436,7 @@ cmp -s "$REL/back.sig" "$REL/$SIG_NAME" || die "downloaded signature differs"
 
 # publish at the built commit
 REQ="$(python3 -I -c 'import json,sys;print(json.dumps({"draft":False,"target_commitish":sys.argv[1]}))' "$SRC_SHA")"
-api PATCH "/releases/$RELEASE_ID" -H 'Content-Type: application/json' -d "$REQ" >/dev/null
+api PATCH "/releases/$RELEASE_ID" -H 'Content-Type: application/json' -d "$REQ" --output /dev/null -w '%{http_code}' > "$AUTH_DIR/publish"
 PUBLISHED=1
 TAG_SHA="$(api GET "/tags/$TAG" | jget commit.sha)"
 [ "$TAG_SHA" = "$SRC_SHA" ] || die "published tag $TAG points at $TAG_SHA, expected $SRC_SHA"
