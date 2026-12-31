@@ -246,8 +246,9 @@ remove_conflicting_certs() {
           [ "$_rc_low" != "$_rc_src" ] && [ -f "$_rc_low/$_rc_base" ] && [ ! -L "$_rc_low/$_rc_base" ] || continue
           user_mark "$_rc_low/$_rc_base" && [ -f "$_rc_stock/$_rc_base" ] && continue
           [ "$_rc_low" = "$USER_CERT_DIR" ] && { key_only "$_rc_low/$_rc_base" || rule_subject_match "$_rc_low/$_rc_base" >/dev/null; } && continue
-          # The live store (no snapshot) can hold the excluded cert itself.
-          [ "$_rc_low" != "$BASE_CERT_DIR" ] && cert_same "$_rc_low/$_rc_base" "$_rc_f" && continue
+          # The live store (no snapshot) can hold the excluded cert itself. A
+          # user one was asked above: a rule can fit only the rest of a file.
+          [ "$_rc_low" != "$BASE_CERT_DIR" ] && [ "$_rc_low" != "$USER_CERT_DIR" ] && cert_same "$_rc_low/$_rc_base" "$_rc_f" && continue
           if ! stage_file "$_rc_low/$_rc_base" "$_rc_dir"; then
             unset _rc_dir _rc_stock _rc_hash _rc_src _rc_f _rc_base _rc_pat _rc_low
             return 1
