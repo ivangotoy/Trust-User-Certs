@@ -499,13 +499,15 @@ NS_JOBS=8
 # ns_run <result file> <pids> <command> [args] - runs "<command> <pid> [args]"
 # for each pid, NS_JOBS at a time, and writes "<pid> <rc>" lines to the file.
 # It waits only for its own jobs: the watcher's inotifyd is a child of the
-# same shell and never ends.
+# same shell and never ends. Without room for the file the jobs run all the
+# same and their lines are missing.
 ns_run() {
   _nr_out="$1"
   _nr_pids="$2"
   shift 2
   mkdir -p "${_nr_out%/*}" 2>/dev/null
-  : >"$_nr_out"
+  # Not ":": a failed redirection of a special builtin ends the whole script.
+  { true >"$_nr_out"; } 2>/dev/null
   _nr_jobs=""
   _nr_n=0
   for _nr_p in $_nr_pids; do
@@ -513,7 +515,7 @@ ns_run() {
       _nr_c="$1"
       shift
       "$_nr_c" "$_nr_p" "$@"
-      printf '%s %s\n' "$_nr_p" "$?" >>"$_nr_out"
+      printf '%s %s\n' "$_nr_p" "$?" 2>/dev/null >>"$_nr_out"
     ) &
     _nr_jobs="$_nr_jobs $!"
     _nr_n=$((_nr_n + 1))
