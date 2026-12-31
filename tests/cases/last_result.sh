@@ -220,6 +220,43 @@ test_action_after_a_failure_that_left_no_room_for_its_result() {
   done
 }
 
+# Another process of the module keeps the lock of the stats all the time.
+test_action_after_a_failed_sync_that_could_not_lock_the_stats() {
+  lr_phone 33
+  lr_drop
+  tail -f /dev/null "$TUC_MOD/module.prop" >/dev/null 2>&1 &
+  holder=$!
+  mkdir -p "$TUC_DATA/locks/stats.lock"
+  echo "$holder" >"$TUC_DATA/locks/stats.lock/pid"
+  lr_full
+  lr_action
+  lr_space
+  kill "$holder" 2>/dev/null
+  assert_file "$STORE/$TEST_HASH.0" "precondition: the sync failed"
+  assert_eq "$(stat_of INJECT_OK)" 1 "precondition: the stats were not written"
+  lr_action_not_good "stats locked"
+}
+
+# Every inject that succeeds settles it, not only a sync.
+test_good_inject_settles_a_failure_that_left_no_room_for_its_result() {
+  for by in force boot; do
+    lr_phone 33
+    lr_drop
+    export TUC_CP_FAIL_DEST=adb/trust-user-certs/ TUC_CP_FAIL_MODE=partial
+    assert_eq "$(run_mod service.sh --sync)" "rc=1" "$by: precondition: the sync failed"
+    lr_space
+    assert_eq "$(stat_of INJECT_OK)" 1 "$by: precondition: the stats were not written"
+    if [ "$by" = force ]; then
+      assert_eq "$(run_mod service.sh --force-inject)" "rc=0" "precondition: the Force Inject"
+    else
+      lr_reboot
+      run_mod post-fs-data.sh
+    fi
+    assert_no_file "$STORE/$TEST_HASH.0" "$by: precondition: the inject was good"
+    assert_eq "$(lr_st INJECT_OK)" 1 "$by: INJECT_OK after a good inject"
+  done
+}
+
 # Other commands and a sync skipped for a held lock settle nothing.
 test_failure_shows_until_a_later_sync_succeeds() {
   lr_phone 33

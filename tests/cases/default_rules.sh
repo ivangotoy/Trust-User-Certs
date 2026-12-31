@@ -337,6 +337,35 @@ test_linked_rule_file_stays_a_link_to_the_same_rules() {
   [ -L "$TUC_DATA/exclude_hashes" ] || fail "the link is gone"
 }
 
+# The file behind the link was lost: the default goes there, not in place of
+# the link.
+test_empty_rule_file_behind_a_link_gets_the_default() {
+  dr_state whole
+  for f in exclude_hashes exclude_subjects; do
+    : >"$TUC_ROOT/data/my_$f"
+    rm -f "${TUC_DATA:?}/$f"
+    ln -s "$TUC_ROOT/data/my_$f" "$TUC_DATA/$f"
+  done
+  dr_install
+  for f in exclude_hashes exclude_subjects; do
+    [ -L "$TUC_DATA/$f" ] || fail "$f: the link is gone"
+    dr_default "$f" >"$TUC_ROOT/want"
+    cmp -s "$TUC_ROOT/want" "$TUC_ROOT/data/my_$f" ||
+      fail "$f: the file behind the link does not hold the default text but: $(cat "$TUC_ROOT/data/my_$f")"
+  done
+}
+
+# Files of the user with names an installer could use for its own drafts.
+test_files_beside_the_rules_do_not_take_their_place() {
+  dr_state whole
+  for f in exclude_hashes exclude_subjects; do
+    for x in tmp new; do printf '# an old draft\n' >"$TUC_DATA/$f.$x"; done
+  done
+  dr_keep
+  dr_install
+  dr_kept "drafts beside the rules"
+}
+
 # The user saves rules in the moment the installer starts.
 test_rules_saved_while_the_installer_starts_stay() {
   dr_state nothing

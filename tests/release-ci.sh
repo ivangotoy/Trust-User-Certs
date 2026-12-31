@@ -1272,6 +1272,10 @@ upload-refused|POST /assets any 1 text500
 delete-refused|POST /assets any 1 text500|DELETE . any -1 text500
 state-never|PATCH ^/releases/ any 1 text500 tag|GET ^/releases pub -1 text500
 state-page|PATCH ^/releases/ any 1 text500 tag|GET ^/releases pub -1 html200
+publish-much-later|PATCH ^/releases/ any 1 html504 late:1800
+publish-much-later-lost|PATCH ^/releases/ any 1 noreply late:1800
+publish-late-502|PATCH ^/releases/ any 1 html502 late:2
+publish-late-503|PATCH ^/releases/ any 1 empty503 late:2
 publish-slow|PATCH ^/releases/ any 1 hang late:5
 publish-reply-lost|PATCH ^/releases/ any 1 noreply done
 publish-command-ended|PATCH ^/releases/ any 1 killed done
@@ -1289,6 +1293,7 @@ EOF
     rf_no_draft_asked_500() { rf_no_draft_asked "$1" && grep -q 'returned error: 500' "$RF/$1/log.9"; }
     rf_draft_gone() { rf_stopped "$1" && [ "$(rf_rel "$1")" = none ] && [ "$(rf_tag "$1")" = none ]; }
     rf_live_failed() { rf_live "$1" && [ "$(rf_rc "$1")" != 0 ] && [ "$(rf_rc "$1")" != 124 ] && [ "$(cat "$RF/$1/feed")" = v1.0-ci8 ] && rf_bounded "$1"; }
+    rf_live_failed_both() { rf_live_failed "$1" && rf_live_failed "$2"; }
     rf_live_failed_500() { rf_live_failed "$1" && grep -q 'returned error: 500' "$RF/$1/log.9"; }
     rf_all_kept_named() { rf_stopped "$1" && [ "$(rf_rel "$1")" = draft ] && [ "$(rf_tag "$1")" = "$(cat "$RF/sha")" ] && ! grep -q '^DELETE ' "$RF/$1/calls" && rf_named "$1"; }
     rf_both_or_told() { rf_draft_gone "$1" || rf_all_kept_named "$1"; }
@@ -1340,6 +1345,8 @@ EOF
       rf_row "the forge finishes the publish two seconds after a 504 of the proxy: release and tag stay" publish-late rf_live
       rf_row "the forge finishes the publish ten seconds after the connection was lost: release and tag stay" publish-late-lost rf_live
       rf_row "the forge finishes the publish right after the clean-up read a draft: release and tag stay" publish-late-after-read rf_live
+      rf_row "the forge finishes the publish half an hour after a 504 or a lost connection: release and tag stay, the job fails" publish-much-later rf_live_failed_both publish-much-later-lost
+      rf_row "the forge finishes the publish two seconds after a 502 or 503: release and tag stay, the job fails" publish-late-502 rf_live_failed_both publish-late-503
       rf_row "the forge finishes the publish while the request still waits: release and tag stay, the job fails" publish-slow rf_live_failed
       rf_row "the publish request times out: the job ends with the status of the failed request" publish-slow rf_ended_with 28
       rf_row "published, the answer is lost: release and tag stay, the job fails" publish-reply-lost rf_live_failed

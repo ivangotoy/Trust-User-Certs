@@ -210,6 +210,37 @@ module.exports = async (page) => {
 J
 }
 
+# The first command is done, the second one still under way.
+test_status_between_two_log_levels_does_not_set_the_first_back() {
+  late_node || return 0
+  late_dev 0 1
+  late_page "status between two levels" <<'J'
+module.exports = async (page) => {
+  use(page);
+  const first = p.hold('--config LOG_LEVEL');
+  await pick('2');
+  const second = p.hold('--config LOG_LEVEL');
+  await pick('0');
+  // a page that takes one choice at a time has no such moment
+  if (sent('LOG_LEVEL') === '2') return;
+  p.is('precondition: both were sent', sent('LOG_LEVEL'), '2 0');
+  await first.give();
+  // the status is read just before the second command writes the config
+  const text = fs.readFileSync(CONF, 'utf8');
+  fs.writeFileSync(CONF, text.replace('LOG_LEVEL=0', 'LOG_LEVEL=2'));
+  const between = p.hold('--status');
+  await ASK['coming back to the page']();
+  p.is('precondition: a status was asked', between.taken, true);
+  fs.writeFileSync(CONF, text);
+  await between.give();
+  p.is('the level shown meanwhile', level(), '0');
+  await second.give();
+  p.is('the level shown at the end', level(), '0');
+  p.is('the last message names the last level', p.toasts[p.toasts.length - 1].includes('0'), true);
+};
+J
+}
+
 # The page stands still while a command runs: the choice waits behind the
 # status command, and its own command starts before that answer is handed over.
 test_late_status_keeps_the_log_level_where_commands_block() {
@@ -492,6 +523,35 @@ cut_stop 1 0 RUNNING
 T
 }
 
+# A change that failed wrote the config all the same: an answer from before it
+# comes when the status after it is already shown.
+test_late_status_after_a_failed_change_does_not_set_the_switch_back() {
+  late_node || return 0
+  # <file that makes it fail> <Live Sync before>
+  while read -r why live; do
+    late_dev "$live" 1
+    LATE_WHY=$why late_page "$why" <<'J'
+module.exports = async (page) => {
+  use(page);
+  const old = on(), other = old === '1' ? '0' : '1';
+  const late = p.hold('--status');
+  await ASK['coming back to the page']();
+  file(process.env.LATE_WHY, true);
+  await tapSwitch();
+  p.is('precondition: config and switch after the change', conf('LIVE_SYNC') + on(), other + other);
+  p.is('precondition: the message says it failed', /fail/.test(p.toasts[p.toasts.length - 1]), true);
+  await late.give();
+  p.is('the switch after the late answer', on(), other);
+  await tapSwitch();
+  p.is('what the next tap sends', sent('LIVE_SYNC'), other + ' ' + old);
+};
+J
+  done <<'T'
+no_start 0
+cut_stop 1
+T
+}
+
 test_failed_log_level_shows_the_real_one_at_the_next_refresh() {
   late_node || return 0
   late_dev 0 1
@@ -538,6 +598,26 @@ module.exports = async (page) => {
   await tapSwitch();
   p.is('sent just after it', sent('LIVE_SYNC'), '0 0');
   p.is('the switch after the second try', on(), '0');
+};
+J
+}
+
+# The page gives up on a log level command after 20 seconds.
+test_level_set_elsewhere_shows_after_a_lost_level_command() {
+  late_node || return 0
+  late_dev 0 1
+  late_page "lost level command" <<'J'
+module.exports = async (page) => {
+  use(page);
+  const lost = p.lose('--config LOG_LEVEL');
+  await pick('2');
+  p.is('precondition: the command was sent', lost.taken, true);
+  await p.later(21000);
+  p.is('the level card is at rest', p.el('card-loglevel').classList.contains('loading'), false);
+  p.service('--config', 'LOG_LEVEL', '0');
+  p.is('precondition: the config', conf('LOG_LEVEL'), '0');
+  await p.later(31000);
+  p.is('the level shown at the next regular refresh', level(), '0');
 };
 J
 }

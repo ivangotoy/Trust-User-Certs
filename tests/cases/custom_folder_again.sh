@@ -205,6 +205,45 @@ P
 }
 test_folder_renamed_back_brings_its_certificates_back() { rt_all cf_renamed_back ""; }
 
+# The same with a plain mv: a folder the watcher made in its place would take
+# the one that comes back into itself.
+cf_place_kept() {
+  cf_new events
+  rt_watch $((100 + CF_DUE)) <<P
+5 put other-ca.pem $OTHER_HASH.0
+15 look $OTHER_HASH.0; away
+99 look $OTHER_HASH.0
+100 [ ! -e "\$CUSTOM_CERT_DIR" ] || : >"\$TUC_ROOT/taken"; cf_renamed certs.old "\${CUSTOM_CERT_DIR##*/}"
+P
+  assert_eq "$(cf_looks)" "15 in 99 out " "precondition: in the store, then not"
+  assert_no_file "$TUC_ROOT/taken" "folder made by the watcher in place of the one put away"
+  assert_file "$RT_STORE/$OTHER_HASH.0" "certificate of the folder that came back"
+}
+test_place_of_a_folder_put_away_stays_free() { rt_all cf_place_kept ""; }
+
+# A process still stands in the deleted folder: its end is not reported, only
+# that of the certificate in it. The open descriptor keeps its inode in use.
+cf_in_use() {
+  cf_new events
+  cat >>"$TUC_ROOT/extra.sh" <<'X'
+gone_in_use() {
+  exec 8<"$CUSTOM_CERT_DIR"
+  take "$1"
+  rmdir "$CUSTOM_CERT_DIR"
+}
+X
+  rt_watch $((30 + CF_DUE)) <<P
+5 put other-ca.pem $OTHER_HASH.0
+19 look $OTHER_HASH.0
+20 gone_in_use $OTHER_HASH.0; made
+30 put test-ca.pem $TEST_HASH.1
+P
+  assert_eq "$(cf_looks)" "19 in " "precondition: the old folder was watched"
+  assert_file "$RT_STORE/$TEST_HASH.1" "certificate in the new folder"
+  cf_running "old folder in use"
+}
+test_folder_made_again_while_the_old_one_is_in_use_is_synced() { rt_all cf_in_use ""; }
+
 # <what happened to the old folder at 5> <second the new one is made> <second
 # of the certificate>: the watch is renewed at 7 and has started at 8.
 cf_around_the_renewal() {
