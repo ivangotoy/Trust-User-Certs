@@ -1,7 +1,9 @@
 # A lock is a folder with the process number of its holder in it. On a nearly
 # full /data the folder can still be made, but not its number: either the
 # number's file stays empty, or it is not there at all. Such a lock belongs to
-# nobody, so it must neither count as taken nor stay behind. Next to that:
+# nobody, so it must neither count as taken nor stay behind. Where the number
+# fits in without a block of its own (as the target of a link, which the inode
+# holds), the lock is a whole one and the command does its work. Next to that:
 # what the locks do with space, and with a lock whose number is late.
 #
 # The full disk is a file size limit of 0 with its signal ignored: a new file
@@ -45,6 +47,7 @@ lock_acquire() {
   LN_NOW=""
   return "$ln_rc"
 }
+ln_text() { cat "$1" 2>/dev/null || readlink "$1" 2>/dev/null; }
 LN_STEP=0
 ln_step() {
   [ "$LN_NOW" = sync.lock ] && [ -e "$R/stop_at" ] || return 0
@@ -127,7 +130,7 @@ ln_seconds() { awk '/^sleep/ { s += $2 } END { print s + 0 }' "$TUC_CALLS"; }
 ln_take() {
   ln_start
   in_mod "lock_acquire \"\$SYNC_LOCK\" $1; ln_rc=\$?; ln_who=other
-    [ \"\$(cat \"\$SYNC_LOCK/pid\" 2>/dev/null)\" != \"\$\$\" ] || ln_who=own
+    [ \"\$(ln_text \"\$SYNC_LOCK/pid\")\" != \"\$\$\" ] || ln_who=own
     echo \"\$ln_rc \$ln_who\""
 }
 
@@ -135,17 +138,29 @@ ln_take() {
 # it got no lock: every status but 0 is a no and printed as 1.
 ln_take_full() { ln_take "$1" | sed 's/^[1-9][0-9]* /1 /'; }
 
-# ln_leave <lock> <empty|missing|number> - a lock as somebody left it.
+# ln_no_or_whole <answer> <what> - no lock and nothing left of it, or a lock
+# with the number of the one that asked, which is then given back.
+ln_no_or_whole() {
+  case "$1" in
+    "0 own") in_mod 'lock_release "$SYNC_LOCK"' ;;
+    "1 other") ;;
+    *) fail "$2: answer '$1'" ;;
+  esac
+  assert_eq "$(ls "$TUC_DATA/locks")" "" "$2: left in the lock dir"
+}
+
+# ln_leave <lock> <empty|missing|number|link:number> - a lock as somebody left it.
 ln_leave() {
   rm -rf "${TUC_DATA:?}/locks/$1"
   mkdir -p "$TUC_DATA/locks/$1"
   case "$2" in
     missing) ;;
     empty) : >"$TUC_DATA/locks/$1/pid" ;;
+    link:*) ln -s "${2#link:}" "$TUC_DATA/locks/$1/pid" ;;
     *) echo "$2" >"$TUC_DATA/locks/$1/pid" ;;
   esac
 }
-ln_number() { cat "$TUC_DATA/locks/sync.lock/pid" 2>/dev/null; }
+ln_number() { cat "$TUC_DATA/locks/sync.lock/pid" 2>/dev/null || readlink "$TUC_DATA/locks/sync.lock/pid"; }
 
 # ln_owner - a live process of this module (its argv names the module dir).
 ln_owner() {
@@ -174,9 +189,9 @@ test_lock_without_room_for_its_number_is_not_taken() {
   for mode in empty none; do
     for w in 0 1 5 20 ''; do
       ln_tight sync.lock "$mode"
-      assert_eq "$(ln_take_full "$w")" "1 other" "$mode, wait '$w': answer"
+      got=$(ln_take_full "$w")
       ln_at_most "$(ln_seconds)" "${w:-10}" "$mode, wait '$w': seconds"
-      assert_eq "$(ls "$TUC_DATA/locks")" "" "$mode, wait '$w': left in the lock dir"
+      ln_no_or_whole "$got" "$mode, wait '$w'"
       ln_space
       assert_eq "$(ln_take "$w")" "0 own" "$mode, wait '$w': answer with space again"
       assert_eq "$(ln_seconds)" 0 "$mode, wait '$w': seconds with space again"
@@ -192,8 +207,13 @@ test_left_lock_is_not_taken_without_room_for_the_number() {
     for left in empty missing "$ln_gone"; do
       ln_leave sync.lock "$left"
       ln_tight sync.lock "$mode"
-      assert_eq "$(ln_take_full 5)" "1 other" "$mode, left '$left': answer"
+      got=$(ln_take_full 5)
       ln_at_most "$(ln_seconds)" 5 "$mode, left '$left': seconds"
+      case "$got" in
+        "0 own") rm -rf "$TUC_DATA/locks/sync.lock" ;;
+        "1 other") ;;
+        *) fail "$mode, left '$left': answer '$got'" ;;
+      esac
       ln_space
       assert_eq "$(ln_take 5)" "0 own" "$mode, left '$left': answer with space again"
       ln_at_most "$(ln_seconds)" 5 "$mode, left '$left': seconds with space again"
@@ -337,6 +357,62 @@ H
     assert_eq "$(ln_service "${pair#* }")" "rc=0 " "$mode, $pair: the second afterwards"
     assert_file "$TUC_SYS/$TEST_HASH.0" "$mode, $pair: new certificate"
   done
+}
+
+# No block is left for the number, but the work itself has room (it frees its
+# own old files first): a removed certificate must not stay trusted for that.
+test_removed_certificate_goes_without_room_for_the_lock_number() {
+  for case in "33 --sync" "33 --force-inject" "34 --sync" "34 --force-inject"; do
+    ln_device "${case% *}"
+    store=$TUC_SYS
+    [ "${case% *}" = 33 ] || store=$TUC_APEX
+    user_cert test-ca.pem "$TEST_HASH.0"
+    run_mod post-fs-data.sh
+    run_mod service.sh
+    assert_file "$store/$TEST_HASH.0" "$case: precondition: injected"
+    rm -f "$TUC_USER/$TEST_HASH.0"
+    ln_tight sync.lock empty
+    assert_eq "$(ln_service "${case#* }")" "rc=0 " "$case: answer"
+    assert_no_file "$store/$TEST_HASH.0" "$case: the removed certificate"
+    ln_stock "$store" "$case"
+    assert_eq "$(ls "$TUC_DATA/locks")" "" "$case: left in the lock dir"
+  done
+}
+
+test_other_locks_are_taken_without_room_for_their_number() {
+  ln_device 33
+  run_mod post-fs-data.sh
+  for l in stats config watch; do ln_tight "$l.lock" empty; done
+  in_mod 'write_stats X=1'
+  assert_eq "$(stat_of X)" 1 "statistics"
+  assert_eq "$(ln_service --config LOG_LEVEL 0)" "rc=0 " "setting: answer"
+  assert_eq "$(sed -n 's/^LOG_LEVEL=//p' "$TUC_DATA/config")" 0 "setting"
+  assert_eq "$(ln_service --watch-stop)" "watcher=stopped rc=0 " "watcher stop"
+  assert_eq "$(ls "$TUC_DATA/locks")" "" "left in the lock dir"
+}
+
+# A number in a link counts like one in a file, for whoever waits or looks.
+test_lock_with_its_number_in_a_link_is_held_and_cleared() {
+  ln_device 33
+  run_mod post-fs-data.sh
+  ln_owner
+  for w in 0 5; do
+    ln_leave sync.lock "link:$ln_pid"
+    assert_eq "$(ln_take "$w")" "1 other" "live holder, wait $w: answer"
+    assert_eq "$(ln_seconds)" "$w" "live holder, wait $w: seconds"
+    assert_eq "$(ln_number)" "$ln_pid" "live holder, wait $w: holder"
+    assert_eq "$(ls "$TUC_DATA/locks")" "sync.lock" "live holder, wait $w: lock dir"
+  done
+  in_mod 'lock_is_held "$SYNC_LOCK"' || fail "live holder: a look says free"
+  assert_eq "$(run_mod service.sh --status | sed -n 's/^STAGE_CERTS=//p')" "" "live holder: status during the sync"
+  ln_owner_ends
+  ln_dead
+  ln_leave sync.lock "link:$ln_gone"
+  assert_eq "$(ln_take 5)" "0 own" "dead holder: answer"
+  assert_eq "$(ln_seconds)" 0 "dead holder: seconds"
+  ln_leave sync.lock "link:$ln_gone"
+  if in_mod 'lock_is_held "$SYNC_LOCK"'; then fail "dead holder: a look says held"; fi
+  assert_no_file "$TUC_DATA/locks/sync.lock" "dead holder: lock after a look"
 }
 
 # -- A lock an earlier version left with an empty number --------------------------
