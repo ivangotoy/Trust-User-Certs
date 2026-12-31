@@ -227,6 +227,21 @@ module.exports = (p) => {
 J
 }
 
+# Android's own folder is copied as it is, so a cut file there is in the store.
+test_page_does_not_show_a_cut_user_certificate_as_trusted() {
+  late_node || return 0
+  parts_dev 33
+  tc_none cut-der test >"$TUC_USER/$TEST_HASH.0"
+  parts_inject
+  tc_page "page" <<'J'
+module.exports = (p) => {
+  const c = p.cards();
+  p.is('cards', c.length, 1);
+  p.is('the card says what is wrong', /not a certificate|not in store|wrong file name/.test(c[0]) || c[0], true);
+};
+J
+}
+
 # Android asks for .0, .1 and so on up to the first number that is not there.
 test_certificate_behind_a_file_that_is_none_is_still_found() {
   for sdk in 33 35; do
@@ -234,6 +249,19 @@ test_certificate_behind_a_file_that_is_none_is_still_found() {
     assert_file "$STORE/$TC_RENEWED.0" "SDK $sdk: something Android can step over"
     cmp -s "$STORE/$TC_RENEWED.1" "$CERTS/$TC_RENEWED.1" || fail "SDK $sdk: $TC_RENEWED.1 is not in the store"
     tc_is 1 "$TC_RENEWED.1" custom "SDK $sdk"
+  done
+}
+
+# The same behind a file that is not empty, where no other one has its name.
+test_certificate_behind_a_web_page_is_still_found() {
+  for sdk in 33 35; do
+    parts_dev "$sdk"
+    tc_none web-page >"$CERTS/$TEST_HASH.0"
+    tc_pem test-ca >"$CERTS/$TEST_HASH.1"
+    parts_inject "SDK $sdk: inject"
+    tc_look
+    assert_file "$STORE/$TEST_HASH.0" "SDK $sdk: something Android can step over"
+    tc_is 1 "$TEST_HASH.1" custom "SDK $sdk"
   done
 }
 
@@ -564,6 +592,35 @@ test_stock_certificate_is_back_under_an_excluded_one_and_a_file_that_is_none() {
   for sdk in 33 35; do
     tc_shared rules "$sdk"
     assert_eq "$(head -n 1 "$STORE/0000000b.0" 2>/dev/null)" "stock 0000000b" "SDK $sdk"
+  done
+}
+
+# Without base64 a DER file and a PEM file cannot be compared, only their names.
+test_excluded_certificate_over_a_stock_one_is_not_trusted_without_base64() {
+  for sdk in 33 35; do
+    parts_dev "$sdk"
+    printf 'CMD_BASE64=\n' >"$TUC_ROOT/hooks.sh"
+    echo 'TUC Test Root' >"$TUC_DATA/exclude_subjects"
+    tc_pem renewed-ca-old >"$STORE/$TEST_HASH.0"
+    tc_der test >"$TUC_USER/$TEST_HASH.0"
+    parts_inject "SDK $sdk: inject"
+    cmp -s "$STORE/$TEST_HASH.0" "$TUC_REPO/tests/fixtures/renewed-ca-old.pem" ||
+      fail "SDK $sdk: precondition: the stock certificate has the name"
+    tc_look
+    assert_eq "$(parts_st USER_TRUSTED)" 0 "SDK $sdk: USER_TRUSTED"
+    tc_is x "$TEST_HASH.0" user "SDK $sdk"
+  done
+}
+
+test_rule_leaves_a_custom_certificate_over_an_excluded_one_without_base64() {
+  for sdk in 33 35; do
+    parts_dev "$sdk"
+    printf 'CMD_BASE64=\n' >"$TUC_ROOT/hooks.sh"
+    echo 'TUC Test Root' >"$TUC_DATA/exclude_subjects"
+    tc_der test >"$TUC_USER/$OTHER_HASH.0"
+    tc_pem other-ca >"$CERTS/$OTHER_HASH.0"
+    parts_inject "SDK $sdk: inject"
+    assert_only "$STORE/$OTHER_HASH.0" other "SDK $sdk: the good custom certificate"
   done
 }
 

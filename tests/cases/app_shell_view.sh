@@ -510,6 +510,23 @@ row_certificate_list_in_a_shell_without_the_overlay_shows_what_the_apps_see() {
 }
 test_certificate_list_in_a_shell_without_the_overlay_shows_what_the_apps_see() { av_row row_certificate_list_in_a_shell_without_the_overlay_shows_what_the_apps_see; }
 
+# The lists of action.sh look into the store themselves.
+row_action_button_script_in_a_shell_without_the_overlay_prints_the_lists_of_the_page() {
+  for sdk in 33 35; do
+    av_device "$sdk"
+    user_cert other-ca.pem 12345678.0
+    av_boot
+    [ -d "$TUC_ROOT/apart" ] || av_own_stores
+    "$TUC_REAL_CP" "$TUC_REPO/action.sh" "$TUC_MOD/"
+    run_mod action.sh >"$TUC_ROOT/page.out" 2>/dev/null
+    assert_grep "^  user 12345678\.0 (TUC Other CA)" "$TUC_ROOT/page.out" "Android $sdk: precondition: a wrong name is listed"
+    av_view app
+    run_mod action.sh >"$TUC_ROOT/term.out" 2>/dev/null
+    assert_eq "$(cat "$TUC_ROOT/term.out")" "$(cat "$TUC_ROOT/page.out")" "Android $sdk"
+  done
+}
+test_action_button_script_in_a_shell_without_the_overlay_prints_the_lists_of_the_page() { av_row row_action_button_script_in_a_shell_without_the_overlay_prints_the_lists_of_the_page; }
+
 # -- Live Sync --
 
 # av_live_device - Live Sync is off after a good boot, a certificate was added
@@ -821,6 +838,27 @@ row_no_command_restarts_itself_without_end() {
   done
 }
 test_no_command_restarts_itself_without_end() { av_row row_no_command_restarts_itself_without_end; }
+
+# Nor does the second start then go on where it is, for this one view.
+row_nsenter_that_changes_nothing_is_a_failure() {
+  for sdk in 33 35; do
+    for cmd in --force-inject --sync; do
+      av_device "$sdk"
+      av_blocked_boot
+      # A sync has nothing to do with the guard active.
+      [ "$cmd" = --force-inject ] || run_mod service.sh --reset-fail >/dev/null
+      : >"$TUC_ROOT/same_view"
+      : >"$TUC_LOG"
+      av_view app
+      av_run "$cmd"
+      av_said_no "Android $sdk, $cmd"
+      av_not_alone "Android $sdk, $cmd"
+      av_nowhere "Android $sdk, $cmd"
+      [ "$cmd" != --force-inject ] || av_guard_stays "Android $sdk, $cmd"
+    done
+  done
+}
+test_nsenter_that_changes_nothing_is_a_failure() { av_row row_nsenter_that_changes_nothing_is_a_failure; }
 
 # The root manager starts the boot scripts, with a view that can be its own and
 # whose mounts reach everybody.

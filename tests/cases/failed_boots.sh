@@ -278,6 +278,31 @@ H
   assert_no_file "$TUC_DATA/locks/sync.lock" "lock left"
 }
 
+# The inject at boot is never skipped for the lock: one is held by a sync that
+# hangs, the other cannot be made as /data has no room for a new folder.
+test_late_load_without_the_lock_injects() { fb_row fbt_load_no_lock 33,held 33,no_room 34,held 34,no_room; }
+fbt_load_no_lock() {
+  c="$*"
+  fb_device "$1"
+  owner=""
+  if [ "$2" = held ]; then
+    tail -f /dev/null "$TUC_MOD/module.prop" >/dev/null 2>&1 &
+    owner=$!
+    mkdir -p "$TUC_DATA/locks/sync.lock"
+    echo "$owner" >"$TUC_DATA/locks/sync.lock/pid"
+  else
+    echo 'mkdir() { case "$*" in *sync.lock) return 1 ;; esac; command mkdir "$@"; }' >"$TUC_ROOT/more.sh"
+  fi
+  fb_load
+  if [ -n "$owner" ]; then
+    kept=$(cat "$TUC_DATA/locks/sync.lock/pid" 2>/dev/null)
+    kill "$owner" 2>/dev/null
+    assert_eq "$kept" "$owner" "$c: owner of the lock"
+  fi
+  fb_in "$c"
+  fb_stock "$c"
+}
+
 test_late_load_on_newer_android_injects() { fb_row fbt_load_newer 34,0 35,1; }
 fbt_load_newer() {
   c="$*"
@@ -434,6 +459,18 @@ fbt_slow_off() {
   assert_no_file "$TUC_ROOT/watcher" "a start of the watcher"
 }
 
+# Android is up, and the phone dies before it has stayed so for a while.
+test_boot_that_dies_right_after_it_is_done_keeps_its_count() { fb_row fbt_dies_after 100 200 900; }
+fbt_dies_after() {
+  at=$1
+  fb_device 34 1
+  fb_early
+  fb_count 2 "$at, early stage"
+  echo $((at + 5)) >"$TUC_ROOT/die_at"
+  fb_late "$at"
+  fb_count 2 "done at $at, dead 5 s later"
+}
+
 # fb_soft_at <second> <second the boot is done|never> - a soft restart then,
 # while the service.sh from before still waits.
 fb_soft_at() {
@@ -539,6 +576,20 @@ fbt_twice() {
   fb_in "SDK $sdk, $n"
   assert_file "$FB_STORE/$OTHER_HASH.0" "SDK $sdk, $n: added between the runs"
   fb_count 0 "SDK $sdk, $n: boot done"
+}
+
+# Android has just come up; service.sh clears the counter some seconds later.
+test_boot_scripts_run_again_before_the_counter_is_cleared_count_one_boot() { fb_row fbt_twice_up 33,0 33,1 33,2 34,0 34,1 34,2; }
+fbt_twice_up() {
+  sdk=$1
+  n=$2
+  fb_device "$sdk" "$n"
+  fb_early
+  fb_count $((n + 1)) "SDK $sdk, $n: first run"
+  echo 1 >"$TUC_ROOT/prop"
+  fb_early
+  fb_count $((n + 1)) "SDK $sdk, $n: second run"
+  fb_blocked 0 "SDK $sdk, $n"
 }
 
 test_three_hanging_boots_with_doubled_scripts_block_the_fourth() { fb_row fbt_twice_hanging; }
