@@ -75,13 +75,14 @@ on_install() {
   fi
 
   # ── Config: keep the user's settings across updates ───────────────────────
+  _tuc_lost=""
   if [ -f "$CONFIG_FILE" ]; then
     ui_print "- Keeping existing configuration"
-    grep -q '^LIVE_SYNC=' "$CONFIG_FILE" || echo "LIVE_SYNC=1" >>"$CONFIG_FILE"
-    grep -q '^LOG_LEVEL=' "$CONFIG_FILE" || echo "LOG_LEVEL=1" >>"$CONFIG_FILE"
+    grep -q '^LIVE_SYNC=' "$CONFIG_FILE" || echo "LIVE_SYNC=1" >>"$CONFIG_FILE" || _tuc_lost=1
+    grep -q '^LOG_LEVEL=' "$CONFIG_FILE" || echo "LOG_LEVEL=1" >>"$CONFIG_FILE" || _tuc_lost=1
   else
     ui_print "- Writing default configuration"
-    cat >"$CONFIG_FILE" <<'EOF'
+    cat >"$CONFIG_FILE" <<'EOF' || _tuc_lost=1
 LIVE_SYNC=1
 LOG_LEVEL=1
 EOF
@@ -89,19 +90,31 @@ EOF
 
   # ── Exclusion rules ───────────────────────────────────────────────────────
   # Certificates matched here are dropped from the system trust store.
-  [ -f "$EXCLUDE_HASH_FILE" ] || cat >"$EXCLUDE_HASH_FILE" <<'EOF'
+  # An empty file is not the user's: a full /data leaves one behind.
+  for _tuc_f in "$EXCLUDE_HASH_FILE" "$EXCLUDE_SUBJ_FILE"; do
+    if [ -f "$_tuc_f" ] && [ ! -s "$_tuc_f" ]; then
+      ui_print "- ${_tuc_f##*/} is empty: writing the default rules (a comment line keeps them out)"
+    fi
+  done
+  [ -s "$EXCLUDE_HASH_FILE" ] || cat >"$EXCLUDE_HASH_FILE" <<'EOF' || _tuc_lost=1
 # One subject hash per line (the part before ".0"). Lines starting with # are ignored.
 47ec1af8
 EOF
 
-  [ -f "$EXCLUDE_SUBJ_FILE" ] || cat >"$EXCLUDE_SUBJ_FILE" <<'EOF'
+  [ -s "$EXCLUDE_SUBJ_FILE" ] || cat >"$EXCLUDE_SUBJ_FILE" <<'EOF' || _tuc_lost=1
 # One grep basic regex per line (plain text matches as a substring), searched in the certificate body.
 # Only user/custom certificates are scanned. Lines starting with # are ignored.
 Guard Personal Intermediate
 EOF
 
+  [ -z "$_tuc_lost" ] ||
+    ui_print "! Default settings or rules could not be written (is /data full?): free some space and install again"
+  unset _tuc_lost _tuc_f
+
   # ── Fresh runtime state ───────────────────────────────────────────────────
-  cat >"$STATS_FILE" <<'EOF'
+  # Until the reboot the stats describe the version that still runs: the fresh
+  # ones wait beside them for post-fs-data.sh.
+  cat >"$STATS_FILE.new" <<'EOF'
 LIVESYNC_PID=0
 LIVESYNC_STATUS=stopped
 LIVESYNC_MODE=
@@ -111,10 +124,12 @@ LAST_INJECT=0
 INJECT_OK=0
 BLOCKED=0
 EOF
+  [ -s "$STATS_FILE" ] || mv -f "$STATS_FILE.new" "$STATS_FILE"
 
   echo "0" >"$FAIL_FILE"
   # The bootloop guard's marker goes with the counter (see post-fs-data.sh).
   rm -f "$DATA_DIR/blocked" 2>/dev/null
+  grep -q '^BLOCKED=1' "$STATS_FILE" && sed -i 's/^BLOCKED=1/BLOCKED=0/' "$STATS_FILE"
   rm -rf "$LOCK_DIR"/*.lock 2>/dev/null
   # A staging dir still mounted can be the tmpfs bound over the trust store
   # (see uninstall.sh): unmounted first, never deleted while mounted.

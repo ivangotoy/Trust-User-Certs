@@ -33,7 +33,7 @@ num() {
 
 st_ver="" st_sdk=0 st_mounted=0 st_store=0 st_users=0 st_trusted=0 st_excl=0
 st_bad=0 st_cust=0 st_ctrusted=0 st_cexcl=0 st_cbad=0 st_blocked=0 st_fail=0
-st_limit=3 st_watcher="" st_mode="" st_ok=0
+st_limit=3 st_watcher="" st_mode="" st_inject="" st_ok=0
 NL='
 '
 # Lines of key=value; no here-document (its temp file needs a writable TMPDIR).
@@ -112,6 +112,7 @@ for l in $(sh "$SVC" --status 2>/dev/null); do
     CUSTOM_EXCLUDED) st_cexcl=$(num "$v") ;;
     CUSTOM_BADNAME) st_cbad=$(num "$v") ;;
     BLOCKED) st_blocked=$v ;;
+    INJECT_OK) st_inject=$v ;;
     FAIL) st_fail=$(num "$v") ;;
     FAIL_LIMIT) st_limit=$(num "$v") ;;
     WATCHER) st_watcher=$v ;;
@@ -131,7 +132,10 @@ else
     state="BLOCKED - the bootloop guard is active"
   elif [ "$st_mounted" = 1 ] && [ "$st_store" -gt 0 ] &&
     [ "$st_trusted" -eq "$want" ] && [ "$st_ctrusted" -eq "$cwant" ]; then
-    if [ $((want + cwant)) -gt 0 ]; then state="WORKING"; else state="READY - no certificates installed"; fi
+    # Only a 0 is a failure: an older service.sh or stats file has no result.
+    if [ "$st_inject" = 0 ]; then
+      state="FAILED - the last sync or inject did not succeed"
+    elif [ $((want + cwant)) -gt 0 ]; then state="WORKING"; else state="READY - no certificates installed"; fi
   elif [ "$st_mounted" = 1 ] && [ "$st_store" -gt 0 ]; then
     if [ "$bad" -gt 0 ]; then
       state="PARTIAL - $bad certificate(s) with a wrong file name"

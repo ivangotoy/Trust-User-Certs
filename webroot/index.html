@@ -823,9 +823,12 @@ function fmtBytes(n) {
 
 // ── Status ───────────────────────────────────────────────────────────────────
 var STATUS = {};
+// Where commands do not block the page, a status answer can be older than a
+// change: --status calls are counted, and those up to the change do not count.
+var _asked = 0, _syncAsked = 0, _levelAsked = 0, _levelRuns = 0;
 
 async function refreshStatus() {
-  var st;
+  var st, nr = ++_asked;
   try {
     st = parseKV(await svc('--status', 30000));
   } catch (e) {
@@ -864,6 +867,10 @@ async function refreshStatus() {
     state = 'partial';
     text = 'BLOCKED';
     document.getElementById('statusLabel').textContent = 'bootloop guard active';
+  } else if (mounted && storeN > 0 && userOk && customOk && st.INJECT_OK === '0') {
+    state = 'partial';
+    text = 'FAILED';
+    document.getElementById('statusLabel').textContent = 'last sync or inject failed';
   } else if (mounted && storeN > 0 && userOk && customOk) {
     state = 'working';
     text = (expected + cexpected) > 0 ? 'WORKING' : 'READY';
@@ -905,8 +912,9 @@ async function refreshStatus() {
 
   if (st.CUSTOM_DIR) document.getElementById('customDir').textContent = st.CUSTOM_DIR;
 
-  renderLiveSync(st);
-  renderLogLevel(st);
+  var syncing = document.getElementById('sw-livesync').classList.contains('busy');
+  if (!syncing && nr > _syncAsked) renderLiveSync(st);
+  if (!_levelRuns && nr > _levelAsked) renderLogLevel(st);
   renderLogSize(st.LOG_SIZE);
 }
 
@@ -961,6 +969,7 @@ async function toggleLiveSync() {
     showToast('Error: ' + (e.message || e), 'err');
   }
   sw.classList.remove('busy');
+  _syncAsked = _asked;
   await refreshStatus();
 }
 
@@ -977,6 +986,7 @@ async function handleLogLevel() {
   var sel = document.getElementById('sel-loglevel');
   var card = document.getElementById('card-loglevel');
   card.classList.add('loading');
+  _levelRuns++;
   try {
     var out = parseKV(await svc('--config LOG_LEVEL ' + sel.value, 20000));
     showToast(out.rc === '0' ? 'Log level → ' + sel.value : 'Could not write config',
@@ -986,6 +996,8 @@ async function handleLogLevel() {
     showToast('Error: ' + (e.message || e), 'err');
   }
   card.classList.remove('loading');
+  _levelRuns--;
+  _levelAsked = _asked;
   await loadLogs();
 }
 

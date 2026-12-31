@@ -427,7 +427,8 @@ test_whole_update_installs_on_each_root_manager() {
 }
 
 # Data of an older version: settings, rules and certificates stay (a missing
-# key gets its default), counters, marker, locks and staging dir start fresh.
+# key gets its default); fail counter, marker, locks and staging dir start fresh
+# at once, the counts of the syncs at the next boot.
 test_whole_update_keeps_settings_and_resets_the_runtime_state() {
   iu_ready || return 0
   iu_device
@@ -439,11 +440,14 @@ test_whole_update_keeps_settings_and_resets_the_runtime_state() {
   cmp -s "$TUC_REPO/tests/fixtures/test-ca.pem" "$TUC_DATA/certs/$TEST_HASH.0" || fail "custom certificate changed or gone"
   assert_eq "$(cat "$TUC_DATA/boot_fail_count")" 0 "fail counter"
   assert_no_file "$TUC_DATA/blocked" "marker"
-  assert_eq "$(tr '\n' ' ' <"$TUC_DATA/stats")" \
-    "LIVESYNC_PID=0 LIVESYNC_STATUS=stopped LIVESYNC_MODE= LIVESYNCS=0 LAST_SYNC=0 LAST_INJECT=0 INJECT_OK=0 BLOCKED=0 " "stats"
+  assert_eq "$(stat_of BLOCKED)" 0 "BLOCKED"
   assert_no_file "$TUC_DATA/locks/sync.lock" "old lock"
   assert_no_file "$TUC_ROOT/mnt/tuc_stage" "staging dir"
   assert_grep '^umount ' "$TUC_CALLS" "staging dir unmounted first"
+  # The counts belong to the old version until the reboot (last_result.sh).
+  run_mod post-fs-data.sh
+  assert_eq "$(for k in LIVESYNC_PID LIVESYNC_STATUS LIVESYNC_MODE LIVESYNCS LAST_SYNC BLOCKED; do printf '%s=%s ' "$k" "$(stat_of "$k")"; done)" \
+    "LIVESYNC_PID=0 LIVESYNC_STATUS=stopped LIVESYNC_MODE= LIVESYNCS=0 LAST_SYNC=0 BLOCKED=0 " "stats at the next boot"
 }
 
 # customize.sh runs inside the installer's shell, which goes on after it: no
