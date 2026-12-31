@@ -66,6 +66,7 @@ watcher_shutdown() {
 # an event only the check every WATCH_TICK seconds spawns anything: the two
 # short programs that read the log level from the config.
 EV_PID=0
+EV_CUSTOM=""   # inode of the custom folder inotifyd watches, "" without one
 POLL_SLEEP_PID=0
 DLS_BUSY=0     # 1: the last sync was skipped for a held lock (do_live_sync)
 DLS_FAILED=0   # not 0: the last sync that ran failed (do_live_sync)
@@ -86,7 +87,11 @@ ev_start_inotifyd() {
   ev_stop_inotifyd
   set -- "$USER_CERT_PARENT:$WATCH_PARENT_MASK"
   [ -d "$USER_CERT_DIR" ] && set -- "$@" "$USER_CERT_DIR:$WATCH_MASK"
-  [ -d "$CUSTOM_CERT_DIR" ] && set -- "$@" "$CUSTOM_CERT_DIR:$WATCH_MASK"
+  EV_CUSTOM=""
+  if [ -d "$CUSTOM_CERT_DIR" ]; then
+    EV_CUSTOM=$(ls -di "$CUSTOM_CERT_DIR" 2>/dev/null)
+    set -- "$@" "$CUSTOM_CERT_DIR:$WATCH_MASK"
+  fi
   "$BUSYBOX" inotifyd - "$@" >&3 2>"$WATCH_ERR_FILE" &
   EV_PID=$!
   echo "$EV_PID" >"$INOTIFYD_PID_FILE"
@@ -217,6 +222,16 @@ ev_loop() {
 
     # The level may have been changed since the watcher started.
     _load_log_level
+
+    # Nothing reports a custom folder that is made again, nor the end of one a
+    # process still stands in. ls runs only after an event or without a watch.
+    if [ ! -d "$CUSTOM_CERT_DIR" ]; then
+      EV_CUSTOM=""
+    elif [ "$_rearm" = 0 ] && { [ "$_pending" = 1 ] || [ -z "$EV_CUSTOM" ]; } &&
+      [ "$(ls -di "$CUSTOM_CERT_DIR" 2>/dev/null)" != "$EV_CUSTOM" ]; then
+      _rearm=1
+      _pending=1 # what is in it already sends no event
+    fi
 
     if [ "$_rearm" = 1 ]; then
       _rearm=0
