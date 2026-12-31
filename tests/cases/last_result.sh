@@ -257,6 +257,39 @@ test_good_inject_settles_a_failure_that_left_no_room_for_its_result() {
   done
 }
 
+# The first inject after an update succeeds, but /data has no room for its
+# result: what the installer wrote before is no failure.
+test_good_inject_without_room_for_its_result_after_an_update_is_no_failure() {
+  lr_phone 33
+  lr_update
+  lr_reboot
+  export TUC_CP_FAIL_DEST=trust-user-certs/stats TUC_CP_FAIL_MODE=partial
+  lr_boot
+  assert_file "$STORE/$TEST_HASH.0" "precondition: injected at the boot"
+  [ "$(stat_of INJECT_OK)" != 1 ] || fail "precondition: the result was written"
+  [ "$(lr_st INJECT_OK)" != 0 ] || fail "--status says the inject failed"
+  lr_action
+  lr_space
+  assert_eq "$(lr_state)" WORKING "the Action button"
+}
+
+# The same after a failure that was written down.
+test_good_boot_inject_without_room_for_its_result_settles_an_older_failure() {
+  lr_phone 33
+  lr_drop
+  lr_full
+  assert_eq "$(run_mod service.sh --sync)" "rc=1" "precondition: the sync failed"
+  assert_eq "$(stat_of INJECT_OK)" 0 "precondition: the failure was written"
+  assert_eq "$(lr_st INJECT_OK)" 0 "INJECT_OK after the failure"
+  lr_reboot
+  export TUC_CP_FAIL_DEST=trust-user-certs/stats TUC_CP_FAIL_MODE=partial
+  lr_boot
+  lr_space
+  assert_no_file "$STORE/$TEST_HASH.0" "precondition: the inject was good"
+  assert_eq "$(stat_of INJECT_OK)" 0 "precondition: its result was not written"
+  [ "$(lr_st INJECT_OK)" != 0 ] || fail "--status says the inject failed"
+}
+
 # Other commands and a sync skipped for a held lock settle nothing.
 test_failure_shows_until_a_later_sync_succeeds() {
   lr_phone 33
@@ -733,7 +766,7 @@ JS
 
 # -- what stays: installs and boots -------------------------------------------
 
-lr_clean="INJECT_OK=0 LAST_INJECT=0 BLOCKED=0 FAIL=0 WATCH_MODE= WATCH_RESTARTS= LIVESYNCS=0 LAST_SYNC=0 "
+lr_clean="INJECT_OK= LAST_INJECT=0 BLOCKED=0 FAIL=0 WATCH_MODE= WATCH_RESTARTS= LIVESYNCS=0 LAST_SYNC=0 "
 lr_runtime() { lr_line INJECT_OK LAST_INJECT BLOCKED FAIL WATCH_MODE WATCH_RESTARTS LIVESYNCS LAST_SYNC; }
 
 test_first_install_starts_with_clean_stats() {
@@ -769,7 +802,7 @@ test_boot_after_an_update_starts_with_clean_stats() {
   lr_reboot
   for n in 1 2; do
     run_mod post-fs-data.sh
-    assert_eq "$(lr_runtime)" "INJECT_OK=0 LAST_INJECT=0 BLOCKED=0 FAIL=$n WATCH_MODE= WATCH_RESTARTS= LIVESYNCS=0 LAST_SYNC=0 " "early boot $n"
+    assert_eq "$(lr_runtime)" "INJECT_OK= LAST_INJECT=0 BLOCKED=0 FAIL=$n WATCH_MODE= WATCH_RESTARTS= LIVESYNCS=0 LAST_SYNC=0 " "early boot $n"
   done
   run_mod service.sh
   assert_eq "$(lr_line INJECT_OK FAIL LIVESYNCS LAST_SYNC)" "INJECT_OK=1 FAIL=0 LIVESYNCS=0 LAST_SYNC=0 " "booted"

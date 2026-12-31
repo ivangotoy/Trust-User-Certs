@@ -175,6 +175,20 @@ test_default_rules_come_back_after_a_boot_with_empty_ones() {
   assert_eq "$(sed -n 's/^LOG_LEVEL=//p' "$TUC_DATA/config")" 2 "a level set between the installs"
 }
 
+# The user may have emptied it: the installer names the file it fills, and no
+# file it leaves alone.
+test_installer_names_the_empty_rule_file_it_fills() {
+  for f in exclude_hashes exclude_subjects; do
+    dr_state whole
+    : >"$TUC_DATA/$f"
+    dr_install
+    assert_eq "$(grep -o 'exclude_[a-z]*' "$TUC_ROOT/said" | sort -u | tr '\n' ' ')" "$f " "named"
+  done
+  dr_state whole
+  dr_install
+  ! grep -q 'exclude_' "$TUC_ROOT/said" || fail "named without a need: $(grep 'exclude_' "$TUC_ROOT/said")"
+}
+
 # Each file for itself: the other one is the user's and stays.
 test_empty_hash_rules_get_the_default_beside_own_subject_rules() {
   dr_state whole
