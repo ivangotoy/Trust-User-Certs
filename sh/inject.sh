@@ -1206,9 +1206,9 @@ sync_store() {
 # "=== <time> <title> ===" is written once this pass holds the sync lock, or
 # right before the line that says why it was skipped; at log level 0 right
 # before the pass's first error (LOG_SEP_DUE). A failed pass ends with
-# the error "Live sync failed (rc=N)" while it still holds the lock, so no
-# other sync can log between the two lines (action.sh prints the errors of a
-# failed manual sync from there).
+# the error "Live sync failed (rc=N)" while it still holds the lock (if /data had
+# room for one), so no other sync can log between the two lines (action.sh
+# prints the errors of a failed manual sync from there).
 do_live_sync() {
   DLS_BUSY=0
   if guard_blocked; then
@@ -1216,7 +1216,9 @@ do_live_sync() {
     log_warn "Live sync skipped - the bootloop guard is active; Force Inject or service.sh --reset-fail lifts it"
     return 1
   fi
-  if ! lock_acquire "$SYNC_LOCK" 20; then
+  lock_acquire "$SYNC_LOCK" 20
+  _dls_lock=$?
+  if [ "$_dls_lock" = 1 ]; then
     [ -n "${1:-}" ] && log_sep "$1"
     log_warn "Live sync skipped - another sync is still running"
     DLS_BUSY=1
@@ -1228,8 +1230,15 @@ do_live_sync() {
     [ "$LOG_LEVEL_VAL" -ge 1 ] || LOG_SEP_DUE="$1"
   fi
   log_info "Live sync started"
-  sync_store
-  _dls_rc=$?
+  if [ "$_dls_lock" = 0 ]; then
+    sync_store
+    _dls_rc=$?
+  else
+    # Nobody else runs: a failed sync, not one skipped for a held lock.
+    log_error "Cannot write $SYNC_LOCK/pid (is /data full?)"
+    write_stats "INJECT_OK=0"
+    _dls_rc=1
+  fi
   DLS_FAILED=$_dls_rc
 
   _dls_n=$(read_stat LIVESYNCS)
@@ -1244,7 +1253,7 @@ do_live_sync() {
     log_error "Live sync failed (rc=$_dls_rc)"
   fi
   LOG_SEP_DUE=""
-  lock_release "$SYNC_LOCK"
-  unset _dls_n
+  [ "$_dls_lock" != 0 ] || lock_release "$SYNC_LOCK"
+  unset _dls_n _dls_lock
   return $_dls_rc
 }

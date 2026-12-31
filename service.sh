@@ -469,8 +469,15 @@ cmd_force_inject() {
   lock_is_held "$SYNC_LOCK" && log_info "Waiting for the running sync to finish"
   # Serialised with Live Sync: both rebuild the stage, and one run's pass that
   # removes unstaged certs from the store would hit the other's half-built one.
-  if ! lock_acquire "$SYNC_LOCK" 20; then
-    log_error "Force inject skipped - a sync is still running"
+  lock_acquire "$SYNC_LOCK" 20
+  _rc=$?
+  if [ "$_rc" != 0 ]; then
+    if [ "$_rc" = 2 ]; then
+      log_error "Force inject failed - cannot write $SYNC_LOCK/pid (is /data full?)"
+      write_stats "INJECT_OK=0"
+    else
+      log_error "Force inject skipped - a sync is still running"
+    fi
     echo "rc=1"
     return 1
   fi
@@ -807,7 +814,7 @@ boot_flow() {
       if lock_acquire "$SYNC_LOCK" 20; then
         _bl=1
       else
-        log_warn "Sync lock still held after 20 s - deferred inject runs without it"
+        log_warn "No sync lock (held for 20 s, or is /data full?) - deferred inject runs without it"
       fi
       if inject_high; then
         log_info "Deferred inject complete"

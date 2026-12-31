@@ -761,7 +761,8 @@ _lock_drop() {
   return 1
 }
 
-# lock_acquire <lockdir> [timeout_seconds]
+# lock_acquire <lockdir> [timeout_seconds] - 1: held by another or not made, 2: no
+# room for the pid (full /data). A lock without a pid would keep nobody out.
 lock_acquire() {
   _lk_path="$1"
   _lk_timeout="${2:-10}"
@@ -772,13 +773,14 @@ lock_acquire() {
     if [ "$_lk_i" -gt "$_lk_timeout" ]; then
       # A holder killed between its mkdir and its pid write leaves a lock
       # that nothing else ever clears. Still without a pid after a whole
-      # timeout, it is moved aside (only one waiter wins the mv) and removed
-      # with rmdir, which fails if a pid appeared after all; then it is
-      # handed back.
-      if [ ! -f "$_lk_path/pid" ]; then
+      # timeout (an empty file is none), it is moved aside (only one waiter
+      # wins the mv) and removed with rmdir, which fails if a pid appeared
+      # after all; then it is handed back.
+      if [ ! -s "$_lk_path/pid" ]; then
         _lk_tmp="${_lk_path%.lock}.stale$$.lock"
         rm -rf "$_lk_tmp" 2>/dev/null
         if mv "$_lk_path" "$_lk_tmp" 2>/dev/null; then
+          [ -s "$_lk_tmp/pid" ] || rm -f "$_lk_tmp/pid" 2>/dev/null
           if rmdir "$_lk_tmp" 2>/dev/null; then
             mkdir "$_lk_path" 2>/dev/null && break
           elif [ ! -e "$_lk_path" ]; then
@@ -796,7 +798,11 @@ lock_acquire() {
     fi
     sleep 1
   done
-  echo "$$" >"$_lk_path/pid" 2>/dev/null
+  if ! echo "$$" >"$_lk_path/pid" 2>/dev/null; then
+    lock_release "$_lk_path"
+    unset _lk_path _lk_timeout _lk_i _lk_owner _lk_tmp
+    return 2
+  fi
   unset _lk_path _lk_timeout _lk_i _lk_owner _lk_tmp
   return 0
 }
@@ -825,7 +831,7 @@ read_cfg() {
 
 write_cfg() {
   lock_acquire "$CONFIG_LOCK" 5 || {
-    log_warn "config lock busy, $1 not written"
+    log_warn "config lock busy or /data full, $1 not written"
     return 1
   }
   _wc_tmp="$CONFIG_FILE.tmp.$$"
@@ -877,7 +883,7 @@ write_stats() {
     INJECT_OK=1) rm -f "$STATS_FILE.failed" 2>/dev/null ;;
   esac
   lock_acquire "$STATS_LOCK" 5 || {
-    log_debug "stats lock busy, dropping: $*"
+    log_debug "stats lock busy or /data full, dropping: $*"
     return 1
   }
   _ws_tmp="$STATS_FILE.tmp.$$"
