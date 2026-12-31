@@ -948,3 +948,421 @@ if [ "$ASH_ONLY" != 1 ] && command -v python3 >/dev/null 2>&1 && command -v git 
 else
   skip "workflow dispatched-commit check (host-only: needs python3 and git)"
 fi
+
+# -- release against a forge that refuses, loses or delays answers (module-ci.sh release). Real: the whole
+# release mode of .forgejo/module-ci.sh, run as the Release step runs it, with git, openssl and python3, in a
+# fixture repository. Stand-ins: curl (with a small forge behind it), sleep and `date +%s`; git is wrapped to
+# record its arguments. Nothing is fetched or published.
+# The forge answers as Forgejo 17 does (services/release/release.go, routers/api/v1/repo/release*.go, tag.go):
+#   - a publish makes the git tag first (one that exists stays where it is) and stores the release afterwards;
+#     its own 500 comes when it has given up; behind a 502/504 of a proxy or a lost answer it may go on
+#   - DELETE of a release leaves its git tag; it waits for a publish that is still being stored
+#   - DELETE of a tag is refused with 409 while a release, a draft too, holds it
+# curl repeats as the real one does (src/tool_operate.c): --retry only for 408, 429, 500, 502, 503, 504 and
+# timeouts, a refused connection with --retry-connrefused, the rest with --retry-all-errors; what a refused try
+# wrote to standard output stays there, what it wrote to an -o file is thrown away.
+# Time is a counter: only sleep and the waits inside curl move it on, `date +%s` shows it. A wait measured with
+# bash's SECONDS does not end here.
+RF_ROWS="release with a forge in trouble"
+if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 \
+  && command -v git >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1 && command -v base64 >/dev/null 2>&1 \
+  && command -v timeout >/dev/null 2>&1 \
+  && command -v openssl >/dev/null 2>&1 && openssl genpkey -algorithm ed25519 -out "$TUC_WORK/forge-probe.pem" >/dev/null 2>&1; then
+  RF="$TUC_WORK"/release-forge; mkdir -p "$RF/bin" "$RF/base/forge/owner" "$RF/base/job/src/.ci-out" "$RF/base/job/tmp"
+  cat > "$RF/forge.py" <<'PY'
+import json, os, re, signal, subprocess, sys
+D = os.environ["RF_DIR"]; TOKEN = os.environ["RF_EXPECT"]
+REPO = D + "/forge/owner/repo.git"; HOST = "https://forge.invalid"; API = "/api/v1/repos/owner/repo"
+HTML = b"<html><head><title>Bad Gateway</title></head><body>proxy: no answer from the forge</body></html>\n"
+S = json.load(open(D + "/state.json"))
+
+def save():
+    with open(D + "/state.new", "w") as f: json.dump(S, f)
+    os.rename(D + "/state.new", D + "/state.json")
+def git(*a): return subprocess.run([os.environ["RF_GIT"], "-C", REPO, *a], capture_output=True)
+def tag_sha(t):
+    g = git("rev-parse", "-q", "--verify", "refs/tags/%s^{commit}" % t)
+    return g.stdout.decode().strip() if g.returncode == 0 else None
+def finish_publish():
+    r = S["rel"].get(str(S["pending"]["id"])); S["pending"] = None
+    if r and not r["gone"]: r["draft"] = False
+def tick(seconds=0):
+    S["clock"] += seconds
+    p = S["pending"]
+    if p and p["at"] is not None and S["clock"] >= p["at"]: finish_publish()
+def make_tag(r, commit):
+    if tag_sha(r["tag_name"]) is None: git("tag", r["tag_name"], commit)
+
+# what the forge does with a request: (status, body)
+def shown(r): return {k: r[k] for k in ("id", "tag_name", "name", "body", "draft")}
+def answer(m, path, query, data, form, authed):
+    x = re.fullmatch(r"/owner/repo/raw/branch/main/(.+)", path)
+    if x:
+        g = git("show", "main:" + x[1]); return (200, g.stdout) if g.returncode == 0 else (404, b"Not found.\n")
+    x = re.fullmatch(r"/owner/repo/releases/download/([^/]+)/([^/]+)", path)
+    if x:
+        for r in S["rel"].values():
+            if r["tag_name"] == x[1] and not r["gone"] and (authed or not r["draft"]) and x[2] in r["assets"]:
+                return 200, open("%s/asset-%s" % (D, r["assets"][x[2]]), "rb").read()
+        return 404, b"Not found.\n"
+    if not path.startswith(API + "/"): return 404, b"Not found.\n"
+    if not authed: return 401, {"message": "token is required"}
+    p = path[len(API):]; none = (404, {"message": "The target couldn't be found.", "errors": []})
+    if p == "/push_mirrors-sync" and m == "POST": return 200, b""
+    if p == "/releases" and m == "GET":
+        return 200, [shown(r) for r in sorted(S["rel"].values(), key=lambda r: -r["id"]) if not r["gone"]]
+    if p == "/releases" and m == "POST":
+        d = json.loads(data)
+        if any(r["tag_name"] == d["tag_name"] and not r["gone"] for r in S["rel"].values()): return 409, {"message": "Release has no Tag"}
+        S["last"] += 1
+        S["rel"][str(S["last"])] = r = {"id": S["last"], "tag_name": d["tag_name"], "name": d["name"], "body": d["body"], "draft": d["draft"], "gone": False, "assets": {}}
+        return 201, shown(r)
+    x = re.fullmatch(r"/releases/tags/(.+)", p)
+    if x and m == "GET":
+        for r in S["rel"].values():
+            if r["tag_name"] == x[1] and not r["gone"]: return 200, shown(r)
+        return none
+    x = re.fullmatch(r"/tags/(.+)", p)
+    if x and m == "GET":
+        s = tag_sha(x[1]); return (200, {"name": x[1], "id": s, "commit": {"sha": s}}) if s else none
+    if x and m == "DELETE":
+        if any(r["tag_name"] == x[1] and not r["gone"] for r in S["rel"].values()):
+            return 409, {"message": "a tag attached to a release cannot be deleted directly"}
+        return (204, b"") if git("tag", "-d", x[1]).returncode == 0 else none
+    x = re.fullmatch(r"/releases/(\d+)(/assets(?:/(\d+))?)?", p)
+    r = S["rel"].get(x[1]) if x else None
+    if not r: return none
+    if S["pending"] and S["pending"]["id"] == r["id"] and m == "DELETE":
+        if S["pending"]["at"] is not None: S["clock"] = max(S["clock"], S["pending"]["at"])
+        finish_publish()
+    if r["gone"]: return none
+    if x[2] and m == "POST":
+        S["last"] += 1; name = re.search(r"(?:^|&)name=([^&]+)", query)[1]
+        with open("%s/asset-%d" % (D, S["last"]), "wb") as f: f.write(form)
+        r["assets"][name] = S["last"]; return 201, {"id": S["last"], "name": name}
+    if x[2] and m == "GET":
+        for name, i in r["assets"].items():
+            if str(i) == x[3]: return 200, {"id": i, "name": name, "browser_download_url": "%s/owner/repo/releases/download/%s/%s" % (HOST, r["tag_name"], name)}
+        return none
+    if m == "DELETE": r["gone"] = True; return 204, b""
+    if m == "PATCH":
+        d = json.loads(data); r["draft"] = d.get("draft", r["draft"])
+        if not r["draft"]: make_tag(r, d["target_commitish"])
+    return 200, shown(r)
+
+# one try of a request: (curl's exit status, HTTP status, body)
+def attempt(m, url, data, form, authed, limit):
+    tick()
+    path, _, query = (url[len(HOST):] if url.startswith(HOST) else url).partition("?")
+    p = path[len(API):] if path.startswith(API) else path
+    fault = None
+    for f in S["faults"]:
+        if f["m"] == m and f["n"] != 0 and re.search(f["re"], p) and (f["when"] == "any" or S["asked"]): fault = f; break
+    if m == "PATCH": S["asked"] = True
+    if S["clock"] < S["away"]: fault = {"n": 1, "kind": "refuse", "do": []}
+    kind = fault["kind"] if fault else "ok"
+    if fault: fault["n"] -= 1
+    code, body = 0, b""
+    if fault and m != "GET":
+        do = fault["do"]; r = S["rel"].get(p.rsplit("/", 1)[-1])
+        for e in do:
+            e, _, v = e.partition(":")
+            if e == "foreign": git("tag", r["tag_name"], "main~1")
+            if e in ("tag", "late"): make_tag(r, json.loads(data)["target_commitish"])
+            if e == "late": S["pending"] = {"id": r["id"], "at": None if v == "read" else S["clock"] + int(v)}
+            if e == "done": code, body = answer(m, path, query, data, form, authed)
+            if e == "away": S["away"] = S["clock"] + int(v)
+            if e == "gitaway": os.rename(REPO, REPO + ".away")
+    elif kind in ("ok", "half"):
+        code, body = answer(m, path, query, data, form, authed)
+        if m == "GET" and p.startswith("/releases") and "/assets" not in p and S["pending"] and S["pending"]["at"] is None: finish_publish()
+    if not isinstance(body, bytes): body = json.dumps(body).encode()
+    rc = 0
+    if kind == "text500": code, body = 500, json.dumps({"message": "forge says: database is locked", "url": HOST + "/api/swagger"}).encode()
+    elif kind == "html502": code, body = 502, HTML
+    elif kind == "html504": code, body = 504, HTML
+    elif kind == "empty503": code, body = 503, b""
+    elif kind == "html200": code, body = 200, HTML
+    elif kind == "half": rc, body = 18, body[:len(body) // 2]
+    elif kind == "refuse": rc, code, body = 7, 0, b""
+    elif kind in ("noreply", "killed"): rc, code, body = 52, 0, b""
+    elif kind == "hang": rc, code, body = 28, 0, b""; tick(limit or 10 ** 9)
+    with open(D + "/calls", "a") as f: f.write("%s %s %s %s\n" % (m, p + ("?" + query if query else ""), kind if fault else code, S["clock"]))
+    save()
+    if kind == "killed": os.kill(os.getpid(), signal.SIGKILL)
+    return rc, code, body
+
+ERR = {7: "Failed to connect to forge.invalid port 443 after 0 ms: Could not connect to server", 18: "end of response with bytes missing",
+       28: "Operation timed out with 0 bytes received", 52: "Empty reply from server"}
+def curl(args):
+    with open(D + "/argv", "a") as f: f.write("curl " + " ".join(args) + "\n")
+    flags = set(); opt = {}; headers = []; form = None; urls = []; a = list(args)
+    names = {"-X": "request", "-o": "output", "-w": "write-out", "-H": "header", "-d": "data", "-F": "form", "-m": "max-time"}
+    valued = {"request", "output", "write-out", "header", "data", "data-binary", "data-raw", "json", "form", "max-time", "connect-timeout",
+              "retry", "retry-delay", "retry-max-time", "url"}
+    plain = {"silent", "show-error", "location", "fail", "fail-with-body", "retry-all-errors", "retry-connrefused", "remove-on-error"}
+    short = {"s": "silent", "S": "show-error", "L": "location", "f": "fail"}
+    while a:
+        t = a.pop(0)
+        if t.startswith("--"): todo = [(t[2:], None)]
+        elif t.startswith("-") and len(t) > 1:
+            todo = []
+            for i, c in enumerate(t[1:], 2):
+                if c in short: todo.append((short[c], None))
+                elif "-" + c in names: todo.append((names["-" + c], t[i:] or None)); break
+                else: todo.append((c, None))
+        else: urls.append(t); continue
+        for n, v in todo:
+            if n in plain: flags.add(n); continue
+            if n not in valued: sys.stderr.write("stand-in for curl: option %s is not known here\n" % n); return 2
+            if v is None: v = a.pop(0)
+            if n == "header": headers += open(v[1:]).read().splitlines() if v[:1] == "@" and v != "@-" else sys.stdin.read().splitlines() if v == "@-" else [v]
+            elif n == "form": form = open(v.split("=@", 1)[1].split(";")[0], "rb").read()
+            elif n == "url": urls.append(v)
+            else: opt[n] = v
+    data = None
+    for n in ("data", "data-binary", "data-raw", "json"):
+        if n in opt:
+            v = opt[n]; data = v if v[:1] != "@" or n == "data-raw" else sys.stdin.read() if v == "@-" else open(v[1:]).read()
+    m = opt.get("request") or ("POST" if data is not None or form is not None else "GET")
+    authed = ("Authorization: token " + TOKEN) in headers
+    fails = "fail" in flags or "fail-with-body" in flags
+    left = int(opt.get("retry", 0)); pause = float(opt.get("retry-delay", 0)); fixed = pause > 0; pause = pause or 1
+    start = S["clock"]; to_file = "output" in opt and opt["output"] != "-"; made = False
+    while True:
+        rc, code, body = attempt(m, urls[0], data, form, authed, float(opt.get("max-time", 0)))
+        if rc == 0 and code >= 400 and fails: rc = 22
+        if rc == 22 and "fail-with-body" not in flags: body = b""
+        if to_file:
+            if body or rc == 0 or made:
+                with open(opt["output"], "wb") as f: f.write(body)
+                made = True
+        else: sys.stdout.buffer.write(body); sys.stdout.buffer.flush()
+        if rc and ("silent" not in flags or "show-error" in flags):
+            sys.stderr.write("curl: (%d) %s\n" % (rc, ERR.get(rc) or "The requested URL returned error: %d" % code)); sys.stderr.flush()
+        again = rc == 28 or (rc in (0, 22) and code in (408, 429, 500, 502, 503, 504)) or (rc == 7 and "retry-connrefused" in flags) or (rc and "retry-all-errors" in flags)
+        most = float(opt.get("retry-max-time", 0))
+        if not again or left <= 0 or (most and S["clock"] - start >= most): break
+        left -= 1; tick(pause); save()
+        if not fixed: pause = min(pause * 2, 600)
+    if "write-out" in opt: sys.stdout.write(re.sub(r"%\{(http_code|response_code)\}", "%03d" % code, opt["write-out"]).replace("\\n", "\n"))
+    if rc and to_file and made and "remove-on-error" in flags: os.unlink(opt["output"])
+    return rc
+
+what = sys.argv[1]
+if what == "curl": sys.exit(curl(sys.argv[2:]))
+if what == "sleep":
+    for t in sys.argv[2:]: tick(float(t[:-1]) * {"s": 1, "m": 60, "h": 3600}[t[-1]] if t[-1] in "smh" else float(t))
+    save()
+if what == "date": print(1700000000 + int(S["clock"]))
+if what == "faults":
+    S["faults"] = []
+    for l in sys.argv[2:]:
+        w = l.split(); S["faults"].append({"m": w[0], "re": w[1], "when": w[2], "n": int(w[3]), "kind": w[4], "do": w[5].split(",") if len(w) > 5 else []})
+    S["asked"] = False; save()
+if what == "end":
+    # everything the forge still had to do is done; then what is there
+    if os.path.isdir(REPO + ".away"): os.rename(REPO + ".away", REPO)
+    with open(D + "/clock", "w") as f: f.write("%d\n" % S["clock"])
+    if S["pending"]: finish_publish()
+    S["away"] = 0; save()
+    with open(D + "/releases", "w") as f:
+        for r in S["rel"].values():
+            if not r["gone"]: f.write("%s %s\n" % (r["tag_name"], "draft" if r["draft"] else "public"))
+    with open(D + "/tags", "w") as f: f.write(git("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/tags").stdout.decode())
+    with open(D + "/feed", "w") as f: f.write("%s\n" % json.loads(git("show", "main:.forgejo/update.json").stdout)["version"])
+if what == "body":
+    print("".join(r["body"] + "\n" for r in S["rel"].values() if r["tag_name"] == sys.argv[2] and not r["gone"]), end="")
+PY
+  _rf_py=$(command -v python3); _rf_git=$(command -v git); _rf_date=$(command -v date)
+  for t in curl sleep; do printf '#!/bin/sh\nexec "%s" -I -S "%s" %s "$@"\n' "$_rf_py" "$RF/forge.py" "$t" > "$RF/bin/$t"; done
+  printf '#!/bin/sh\n[ "$*" = +%%s ] && exec "%s" -I -S "%s" date\nexec "%s" "$@"\n' "$_rf_py" "$RF/forge.py" "$_rf_date" > "$RF/bin/date"
+  printf '#!/bin/sh\nprintf "git %%s\\n" "$*" >> "$RF_DIR/argv"\nexec "%s" "$@"\n' "$_rf_git" > "$RF/bin/git"
+  chmod 755 "$RF/bin/curl" "$RF/bin/sleep" "$RF/bin/date" "$RF/bin/git"
+  _rf_tok="$(printf 'fixture-%s-%s' forge 73)"
+  # the repository: v1.0-ci8 is the last release, v1.0-ci7 a tag an older run left without a release; one fix since
+  rf_fixture() {
+    _b=$RF/base; _s=$RF/seed
+    openssl genpkey -algorithm ed25519 -out "$RF/key.pem" 2>/dev/null && git init -q --bare "$_b/forge/owner/repo.git" \
+      && git init -q "$_s" && mkdir "$_s/.forgejo" && cd "$_s" && git checkout -q -B main || return 1
+    openssl pkey -in "$RF/key.pem" -pubout -out release-signing.pub || return 1
+    printf 'ZIP_PREFIX=Mod\n' > .forgejo/module-ci.conf
+    printf 'id=mod\nversion=v1.0\nversionCode=21\nupdateJson=x\n' > module.prop
+    printf '{"version": "v1.0-ci7", "versionCode": 19}\n' > .forgejo/update.json
+    _c="git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q"
+    git add -A && $_c -m "older work" && git tag v1.0-ci7 || return 1
+    printf '{"version": "v1.0-ci8", "versionCode": 20}\n' > .forgejo/update.json
+    git add -A && $_c -m "released work" && git tag v1.0-ci8 && echo fix > fix && git add -A && $_c -m "fix the thing" || return 1
+    git push -q --tags "$_b/forge/owner/repo.git" HEAD:refs/heads/main && git -C "$_b/forge/owner/repo.git" symbolic-ref HEAD refs/heads/main || return 1
+    git rev-parse HEAD > "$RF/sha" && git rev-parse HEAD~1 > "$RF/sha-before" || return 1
+    python3 -I -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z: z.write("module.prop")' "$_b/job/src/.ci-out/module.zip" && echo "fixture" > "$_b/job/src/.ci-out/desc" || return 1
+    printf '%s\n' '{"clock": 0, "last": 100, "asked": false, "away": 0, "pending": null, "faults": [], "rel": {"8": {"id": 8, "tag_name": "v1.0-ci8", "name": "Mod v1.0-ci8", "body": "Built.\nversionCode 20\nsha256 x", "draft": false, "gone": false, "assets": {}}}}' > "$_b/state.json"
+  }
+  # rf_job <dir> <run number> [<fault> ...]: the Release step of one run on the forge in <dir>; its log is
+  # <dir>/log.<run number>, its exit status <dir>/rc.<run number>. A fault: METHOD path-pattern any|pub count
+  # answer [effect,...]; pub: only after the publish request came; count -1: every time
+  rf_job() {
+    _d=$RF/$1; _n=$2; shift 2
+    [ -d "$_d" ] || cp -R "$RF/base" "$_d"
+    env RF_DIR="$_d" RF_EXPECT="$_rf_tok" RF_GIT="$_rf_git" python3 -I -S "$RF/forge.py" faults "$@" && : > "$_d/calls" || return 1
+    _r=0
+    (cd "$_d/job" && env PATH="$RF/bin:$PATH" TMPDIR="$_d/job/tmp" HOME="$_d/job" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+      RF_DIR="$_d" RF_EXPECT="$_rf_tok" RF_GIT="$_rf_git" RELEASE_TOKEN="$_rf_tok" RELEASE_SIGN_KEY="$(base64 < "$RF/key.pem" | tr -d '\n')" \
+      SERVER_URL=https://forge.invalid REPOSITORY=owner/repo BASE_SHA="$(cat "$RF/sha")" RUN_NUMBER="$_n" \
+      GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$_d/forge/.insteadOf" GIT_CONFIG_VALUE_0=https://forge.invalid/ \
+      timeout 60 bash "$TUC_REPO/.forgejo/module-ci.sh" release src) > "$_d/log.$_n" 2>&1 || _r=$?
+    echo "$_r" > "$_d/rc.$_n"; cp "$_d/calls" "$_d/calls.$_n"
+    env RF_DIR="$_d" RF_EXPECT="$_rf_tok" RF_GIT="$_rf_git" python3 -I -S "$RF/forge.py" end
+  }
+  rf_rc() { cat "$RF/$1/rc.${2:-9}"; }
+  rf_rel() { sed -n "s/^${2:-v1.0-ci9} //p" "$RF/$1/releases" | grep . || echo none; }
+  rf_tag() { sed -n "s/^${2:-v1.0-ci9} //p" "$RF/$1/tags" | grep . || echo none; }
+  rf_count() { grep -c "$2" "$RF/$1/calls" || :; }
+  # the log after the upload: the lines about the publish and the clean-up
+  rf_after() { sed '1,/^==> downloading back /d' "$RF/$1/log.9"; }
+  # the log says by its tag or number which release somebody has to look at
+  rf_named() { rf_after "$1" | grep -v '^curl: ' | grep -q -w -e 'v1\.0-ci9' -e '101'; }
+  # a whole release: exit 0, public, tag at the built commit, main's update.json names it
+  rf_whole() { [ "$(rf_rc "$1")" = 0 ] && [ "$(rf_rel "$1")" = public ] && [ "$(rf_tag "$1")" = "$(cat "$RF/sha")" ] && [ "$(cat "$RF/$1/feed")" = v1.0-ci9 ]; }
+  # nothing was published: job failed, no such public release, update.json as before
+  rf_stopped() { [ "$(rf_rc "$1")" != 0 ] && [ "$(rf_rc "$1")" != 124 ] && [ "$(rf_rel "$1")" != public ] && [ "$(cat "$RF/$1/feed")" = v1.0-ci8 ]; }
+  # the release is public and complete at the forge, whatever became of the job
+  rf_live() { [ "$(rf_rel "$1")" = public ] && [ "$(rf_tag "$1")" = "$(cat "$RF/sha")" ] && ! grep -q '^DELETE ' "$RF/$1/calls"; }
+  # rf_row <text> <dir> <command ...>
+  rf_row() {
+    _t=$1; _d=$2; shift 2
+    if "$@" "$_d"; then ok "$RF_ROWS: $_t"
+    else ko "$RF_ROWS: $_t (rc=$(rf_rc "$_d" 2>/dev/null), release $(rf_rel "$_d"), tag $(rf_tag "$_d"), update.json $(cat "$RF/$_d/feed" 2>/dev/null)): $(sed -n '/^PATCH\|^DELETE\|[a-z][0-9]* [0-9.]*$/p' "$RF/$_d/calls" | tail -n 6 | tr '\n' ';') $(tail -n 2 "$RF/$_d/log.9" | tr '\n' ' ')"; fi
+  }
+  if ! (rf_fixture) > "$RF/fixture.log" 2>&1; then
+    ko "$RF_ROWS: the fixture repository could not be made: $(tail -n 2 "$RF/fixture.log" | tr '\n' ' ')"
+  else
+    # every run has a forge of its own; they run beside each other, four at a time
+    rf_i=0
+    while IFS='|' read -r rf_n rf_a rf_b rf_c; do
+      set --; for _f in "$rf_a" "$rf_b" "$rf_c"; do [ -z "$_f" ] || set -- "$@" "$_f"; done
+      rf_job "$rf_n" 9 "$@" < /dev/null > /dev/null 2>&1 &
+      rf_i=$((rf_i + 1)); [ $((rf_i % 4)) != 0 ] || wait
+    done <<'EOF'
+good
+list-refused-once|GET ^/releases$ any 1 text500
+address-refused-once|GET /assets/[0-9]+$ any 1 html502
+tag-refused-once|GET ^/tags/ pub 1 text500
+tag-no-reply-once|GET ^/tags/ pub 1 noreply
+tag-half-once|GET ^/tags/ pub 1 half
+forge-restarts|PATCH ^/releases/ any 1 ok done,away:2
+state-refused-once|POST /assets any 1 text500|GET ^/releases/[0-9]+$ any 1 text500
+publish-refused|PATCH ^/releases/ any 1 text500 tag
+publish-given-up|PATCH ^/releases/ any 1 html504 tag
+publish-late|PATCH ^/releases/ any 1 html504 late:2
+publish-late-lost|PATCH ^/releases/ any 1 noreply late:10
+publish-late-after-read|PATCH ^/releases/ any 1 html504 late:read
+tag-unreadable|PATCH ^/releases/ any 1 text500 tag,gitaway|GET ^/tags/ pub -1 text500
+refused-three-times|GET ^/releases$ any 3 empty503|GET ^/tags/ pub 3 empty503|GET ^/owner/repo/(raw|releases/download)/ pub 1 html502
+list-never|GET ^/releases$ any -1 text500
+list-silent|GET ^/releases$ any -1 hang
+name-check-lost|GET ^/tags/ any -1 noreply
+tag-never|GET ^/tags/ pub -1 text500
+forge-gone|PATCH ^/releases/ any 1 ok done,away:1000000
+tag-elsewhere|PATCH ^/releases/ any 1 ok foreign,done
+tag-elsewhere-refused|PATCH ^/releases/ any 1 text500 foreign
+publish-refused-early|PATCH ^/releases/ any 1 text500
+upload-refused|POST /assets any 1 text500
+delete-refused|POST /assets any 1 text500|DELETE . any -1 text500
+state-never|PATCH ^/releases/ any 1 text500 tag|GET ^/releases pub -1 text500
+state-page|PATCH ^/releases/ any 1 text500 tag|GET ^/releases pub -1 html200
+publish-slow|PATCH ^/releases/ any 1 hang late:5
+publish-reply-lost|PATCH ^/releases/ any 1 noreply done
+publish-command-ended|PATCH ^/releases/ any 1 killed done
+all-silent|PATCH ^/releases/ any 1 hang tag|GET . pub -1 hang|DELETE . any -1 hang
+EOF
+    wait
+    # the release after one whose publish was refused, on a copy of that forge
+    cp -R "$RF/publish-refused" "$RF/next-release"
+    rf_job next-release 10 > /dev/null 2>&1
+    env RF_DIR="$RF/next-release" RF_EXPECT=x RF_GIT="$_rf_git" python3 -I -S "$RF/forge.py" body v1.0-ci10 > "$RF/body-next" 2>&1
+
+    # the job of the workflow has 170 minutes: a job that ends itself does so before that, and in few requests
+    rf_bounded() { [ "$(cat "$RF/$1/clock")" -lt 10200 ] && [ "$(wc -l < "$RF/$1/calls")" -lt 100 ]; }
+    rf_no_draft_asked() { rf_stopped "$1" && [ "$(rf_count "$1" '^POST ')" = 0 ] && [ "$(rf_rel "$1")" = none ] && rf_bounded "$1"; }
+    rf_no_draft_asked_500() { rf_no_draft_asked "$1" && grep -q 'returned error: 500' "$RF/$1/log.9"; }
+    rf_draft_gone() { rf_stopped "$1" && [ "$(rf_rel "$1")" = none ] && [ "$(rf_tag "$1")" = none ]; }
+    rf_live_failed() { rf_live "$1" && [ "$(rf_rc "$1")" != 0 ] && [ "$(rf_rc "$1")" != 124 ] && [ "$(cat "$RF/$1/feed")" = v1.0-ci8 ] && rf_bounded "$1"; }
+    rf_live_failed_500() { rf_live_failed "$1" && grep -q 'returned error: 500' "$RF/$1/log.9"; }
+    rf_all_kept_named() { rf_stopped "$1" && [ "$(rf_rel "$1")" = draft ] && [ "$(rf_tag "$1")" = "$(cat "$RF/sha")" ] && ! grep -q '^DELETE ' "$RF/$1/calls" && rf_named "$1"; }
+    rf_both_or_told() { rf_draft_gone "$1" || rf_all_kept_named "$1"; }
+    rf_next_lists() { [ "$(rf_rel "$1" v1.0-ci10)" = public ] && grep -q -x 'Changes since v1.0-ci8:' "$RF/body-next" && grep -q -x -e '- fix the thing' "$RF/body-next"; }
+    # a tag that stays without its release is named; a draft that stays by its number or its tag
+    rf_leftover_named() { [ "$(rf_tag "$1")" = none ] || { if [ "$(rf_rel "$1")" = none ]; then rf_after "$1" | grep -v '^curl: ' | grep -q -w 'v1\.0-ci9'; else rf_named "$1"; fi; }; }
+    rf_tag_untouched() { rf_stopped "$1" && [ "$(rf_tag "$1")" = "$(cat "$RF/sha")" ] && [ "$(rf_count "$1" '^DELETE /tags/')" = 0 ]; }
+    rf_elsewhere() {
+      [ "$(rf_rc "$1")" = 1 ] && grep -q -x "ERROR: published tag v1.0-ci9 points at $(cat "$RF/sha-before"), expected $(cat "$RF/sha")" "$RF/$1/log.9" \
+        && [ "$(rf_rel "$1")" = public ] && [ "$(rf_tag "$1")" = "$(cat "$RF/sha-before")" ] && ! grep -q '^DELETE ' "$RF/$1/calls" \
+        && [ "$(sed '1,/^PATCH /d' "$RF/$1/calls" | wc -l)" -eq 1 ] && [ "$(cat "$RF/$1/clock")" = 0 ]
+    }
+    rf_elsewhere_refused() { rf_stopped "$1" && [ "$(rf_tag "$1")" = "$(cat "$RF/sha-before")" ] && [ "$(rf_count "$1" '^DELETE /tags/')" = 0 ]; }
+    rf_ended_with() { [ "$(rf_rc "$2")" = "$1" ]; }
+    rf_one_delete() { rf_stopped "$1" && [ "$(rf_count "$1" '^DELETE /releases/101 ')" = 1 ] && rf_bounded "$1"; }
+    rf_silent() { [ "$(rf_rc "$1")" = 28 ] && ! grep -q '^DELETE ' "$RF/$1/calls" && rf_named "$1" && rf_bounded "$1"; }
+
+    rf_row "a forge that answers well: released, update.json names it" good rf_whole
+    if rf_whole good; then
+      # a read refused once and then answered
+      rf_row "the release list is refused once with a text, then answered: released" list-refused-once rf_whole
+      rf_row "the address of an uploaded file is refused once with a page of the proxy, then answered: released" address-refused-once rf_whole
+      rf_row "the tag check after the publish is refused once with a text: update.json names the release" tag-refused-once rf_whole
+      rf_row "the state of the draft is refused once with a text in the clean-up: the draft is deleted" state-refused-once rf_draft_gone
+      rf_row "reads refused three times without a text, a download and the feed once: released" refused-three-times rf_whole
+      # the tag check after the publish gets no answer
+      rf_row "the tag check after the publish gets an empty reply once: update.json names the release" tag-no-reply-once rf_whole
+      rf_row "the tag check after the publish gets half an answer once: update.json names the release" tag-half-once rf_whole
+      rf_row "the forge is away for two seconds after the publish: update.json names the release" forge-restarts rf_whole
+      rf_row "the tag check is refused every time: the job fails with the forge's error, release and tag stay" tag-never rf_live_failed_500
+      rf_row "the forge is gone after the publish: the job fails in bounded time, release and tag stay" forge-gone rf_live_failed
+      rf_row "the published tag points at another commit: stops at once with its message, nothing deleted" tag-elsewhere rf_elsewhere
+      # reads that never get an answer, before anything is published
+      rf_row "the release list is refused every time: the job fails with the forge's error, no draft" list-never rf_no_draft_asked_500
+      rf_row "the release list never answers: the job fails in bounded time, no draft" list-silent rf_no_draft_asked
+      rf_row "the check for a tag of the name gets no reply: the job fails, no draft" name-check-lost rf_no_draft_asked
+      # the publish request fails
+      rf_row "publish refused after the forge made the tag: draft and tag are gone" publish-refused rf_draft_gone
+      rf_row "the release after a refused publish lists its changes since the last real release" next-release rf_next_lists
+      rf_row "publish without an answer from the forge, never finished: draft and tag both gone, or both kept and named in the log" publish-given-up rf_both_or_told
+      rf_row "publish refused, the tag cannot be read: what stays at the forge is named in the log" tag-unreadable rf_leftover_named
+      rf_row "publish refused, the tag cannot be read: the tag is not deleted" tag-unreadable rf_tag_untouched
+      rf_row "publish refused before a tag was made: the draft is gone" publish-refused-early rf_draft_gone
+      rf_row "publish refused: the job ends with the status of the failed request" publish-refused-early rf_ended_with 22
+      rf_row "publish refused, the tag of that name points at another commit: the tag stays" tag-elsewhere-refused rf_elsewhere_refused
+      rf_row "publish refused, the state of the release is refused every time: nothing deleted, named in the log" state-never rf_all_kept_named
+      rf_row "publish refused, the state of the release is a page of the proxy: nothing deleted, named in the log" state-page rf_all_kept_named
+      # the forge finishes the publish although the request failed
+      rf_row "the forge finishes the publish two seconds after a 504 of the proxy: release and tag stay" publish-late rf_live
+      rf_row "the forge finishes the publish ten seconds after the connection was lost: release and tag stay" publish-late-lost rf_live
+      rf_row "the forge finishes the publish right after the clean-up read a draft: release and tag stay" publish-late-after-read rf_live
+      rf_row "the forge finishes the publish while the request still waits: release and tag stay, the job fails" publish-slow rf_live_failed
+      rf_row "the publish request times out: the job ends with the status of the failed request" publish-slow rf_ended_with 28
+      rf_row "published, the answer is lost: release and tag stay, the job fails" publish-reply-lost rf_live_failed
+      rf_row "published, curl is ended before it has the answer: release and tag stay, the job fails" publish-command-ended rf_live_failed
+      rf_row "the forge falls silent at the publish: nothing deleted, named in the log, ended in bounded time" all-silent rf_silent
+      # a failure before the publish request
+      rf_row "an upload is refused: the draft is gone, no tag" upload-refused rf_draft_gone
+      rf_row "an upload and the deletion of the draft are refused: one deletion request, the job ends" delete-refused rf_one_delete
+    fi
+    # in all of these runs together
+    _rf_bad=""; _rf_leak=""; _rf_old=""
+    for _d in "$RF"/*/rc.9; do
+      _d=${_d%/rc.9}; _w=${_d##*/}
+      for _c in "$_d"/calls.*; do
+        [ -z "$(grep -e '^POST ' -e '^PATCH ' -e '^DELETE ' "$_c" | cut -d' ' -f1,2 | sort | uniq -d)" ] || _rf_bad="$_rf_bad $_w"
+      done
+      ! grep -q -r -F -e "$_rf_tok" "$_d/argv" "$_d"/log.* "$_d/job" || _rf_leak="$_rf_leak $_w"
+      grep -q -x "v1.0-ci8 $(cat "$RF/sha-before")" "$_d/tags" && grep -q '^v1\.0-ci7 ' "$_d/tags" && grep -q -x 'v1.0-ci8 public' "$_d/releases" || _rf_old="$_rf_old $_w"
+    done
+    if [ -z "$_rf_bad" ]; then ok "$RF_ROWS: in no run a POST, PATCH or DELETE is sent twice"; else ko "$RF_ROWS: a POST, PATCH or DELETE is sent twice:$_rf_bad"; fi
+    if [ -z "$_rf_leak" ]; then ok "$RF_ROWS: in no run the token is in an argument, the log or a file left behind"; else ko "$RF_ROWS: the token is in an argument, the log or a file left behind:$_rf_leak"; fi
+    if [ -z "$_rf_old" ]; then ok "$RF_ROWS: in every run the last release and the tags of earlier runs stay, one without a release too"; else ko "$RF_ROWS: the last release or a tag of an earlier run is gone:$_rf_old"; fi
+  fi
+else
+  skip "$RF_ROWS (host-only: needs bash, python3, git, unzip, base64, timeout and an openssl with Ed25519)"
+fi
