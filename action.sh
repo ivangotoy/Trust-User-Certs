@@ -172,10 +172,14 @@ else
         [ -f "$f" ] && ! user_mark "$f" && cert_in "$f" "$store" || continue
         cert_is_excluded "$f" "$store" && continue
         gap=""
-        if cert_name_ok "$f"; then gap=$(cert_gap "$f" "$store") || continue; fi
+        cert_name_ok "$f"
+        ok=$?
+        if [ "$ok" = 0 ]; then gap=$(cert_gap "$f" "$store") || continue; fi
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
         h=$(cert_name_hash "$f")
-        if [ -z "$h" ]; then
+        if [ "$ok" = 2 ]; then
+          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): is no whole certificate"
+        elif [ -z "$h" ]; then
           printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): is not named <subject_hash_old>.0"
         elif [ "$src" = custom ]; then
           printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): rename it to $h.${gap:-0}"
@@ -187,8 +191,8 @@ else
   fi
   missing=$((want - st_trusted - st_bad + cwant - st_ctrusted - st_cbad))
   if [ "$st_mounted" = 1 ] && [ "$st_store" -gt 0 ] && [ "$missing" -gt 0 ]; then
-    # Counted as in --status: not excluded by a rule and no file of that name
-    # in the store. Same subshell as for the wrong names above.
+    # Counted as in --status: not excluded by a rule and not in the store
+    # (another one can have its name there). Same subshell as for the wrong names.
     (
       set +f
       unset IFS

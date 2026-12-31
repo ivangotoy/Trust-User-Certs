@@ -125,7 +125,7 @@ The certificate set is rebuilt from `base_certs` - a snapshot of the OS trust st
 
 ### Verification
 
-Every inject and sync checks that the live store holds at least the staged set and that every user and custom certificate actually reached it. On Android 14+ it also checks that zygote, which every app is started from, sees the overlay, and so does `system_server`; where it is missing it is mounted. If zygote still lacks it, verification fails and Force Inject rebuilds it:
+Every inject and sync checks that the live store holds at least the staged set and that every user and custom certificate of that set actually reached it. On Android 14+ it also checks that zygote, which every app is started from, sees the overlay, and so does `system_server`; where it is missing it is mounted. If zygote still lacks it, verification fails and Force Inject rebuilds it:
 
 ```
 Verify OK - 151 certs live, 1/1 user certs trusted, 1/1 custom certs trusted
@@ -201,7 +201,7 @@ Put certificates in `/data/adb/trust-user-certs/certs/`. Live Sync picks them up
 
 Files **must** be named `<subject_hash_old>.<number>` - that is how Android looks certificates up in the trust store. The number is `0`, unless the store already has a certificate with the same hash (see below). A file with any other name is copied but ignored by the platform. PEM and DER both work, so an export from a proxy app such as HttpCanary can be copied in as it is.
 
-A file holds one certificate. If a PEM file has several, only the first one is used and the service log warns about it: put each into its own file. Text around the certificate and a private key in the file never reach the system store; a file with a private key and no certificate is left out, also with a warning in the log.
+A file holds one certificate. If a PEM file has several, only the first one is used and the service log warns about it: put each into its own file. Text around the certificate and a private key in the file never reach the system store; a file with a private key and no certificate is left out, also with a warning in the log. So is a file that is no whole certificate (empty, a saved web page, a `.p12`, cut short); a user certificate of the same name then stays in the store.
 
 The numbers must have no gap: Android looks for `.0`, then `.1` and so on, and stops at the first one missing. Use `.1` only when a `.0` with the same hash exists.
 
@@ -273,7 +273,7 @@ Expect `WATCH_MODE=events` and exactly two processes: the watcher and its `inoti
 The trust store is not overlaid. Check the service log for `Verify FAILED`; the usual cause is a failed bind mount. Try Force Inject.
 
 **Status shows PARTIAL**
-The overlay is active but not every user or custom certificate is trusted: one did not reach the store, or it has a wrong file name (Android ignores it, the card is tagged *wrong file name* and shows the right name). The certificate list marks which one; the Action button names it too. A certificate dropped by an exclusion rule is labelled *excluded by rule* and does not count as a failure.
+The overlay is active but not every user or custom certificate is trusted: one did not reach the store (it is no whole certificate, or another one has its file name there, such as an old copy in the custom folder), or it has a wrong file name (Android ignores it, the card is tagged *wrong file name* and shows the right name). The certificate list marks which one; the Action button names it too. A certificate dropped by an exclusion rule is labelled *excluded by rule* and does not count as a failure.
 
 **Status shows FAILED**
 The overlay is active, but the last sync or inject did not succeed: a removed certificate can still be trusted, or apps may not see the store. The service log says why. It goes away with the next sync or inject that succeeds.

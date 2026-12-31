@@ -1291,7 +1291,9 @@ function derParseCert(b64) {
     return s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8);
   }
 
-  var outer = d.slice(derParseLen(d, 1)[1]);
+  var all = derParseLen(d, 1);
+  if (all[0] + all[1] > d.length) throw new Error('cut short');
+  var outer = d.slice(all[1]);
   var tbsR = derParseLen(outer, 1);
   var tbs = outer.slice(tbsR[1], tbsR[1] + tbsR[0]);
 

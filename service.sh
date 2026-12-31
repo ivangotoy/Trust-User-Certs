@@ -662,6 +662,11 @@ cmd_config() {
   return 0
 }
 
+# cert_live <file> <store> - the store has this certificate. Asked before the
+# rules, which cost more. Without base64 cert_in may know only the name, which
+# can be that of the stock one under an excluded one: then the rules come first.
+cert_live() { cert_in "$1" "$2" && { [ -n "$CMD_BASE64" ] || ! cert_is_excluded "$1" "$2"; }; }
+
 # status_count <dir> <store> - the --status counts of one certificate dir:
 # _st_all files (without Android's empty marks, see user_mark), _st_excluded kept out by a rule, and of those in the store
 # _st_trusted under a name Android looks up and _st_badname under one it
@@ -675,11 +680,10 @@ status_count() {
   for _st_f in "$1"/*; do
     [ -f "$_st_f" ] && ! user_mark "$_st_f" || continue
     _st_all=$((_st_all + 1))
-    if cert_is_excluded "$_st_f" "$2"; then
-      _st_excluded=$((_st_excluded + 1))
+    if ! cert_live "$_st_f" "$2"; then
+      cert_excluded "$_st_f" && _st_excluded=$((_st_excluded + 1))
       continue
     fi
-    cert_in "$_st_f" "$2" || continue
     if cert_name_ok "$_st_f" && ! cert_gap "$_st_f" "$2" >/dev/null; then
       _st_trusted=$((_st_trusted + 1))
     else
@@ -766,9 +770,10 @@ cmd_status() {
 # cards again only then. Empty without md5sum (it then reads them every time).
 certs_id() {
   [ -n "$CMD_MD5SUM" ] || return 0
-  # One stat for everything: --status runs on a timer in the WebUI.
+  # One stat for everything: --status runs on a timer in the WebUI. %Z, not
+  # %Y: a file replaced by one of the same size can keep its old mtime.
   if [ -n "$CMD_STAT" ]; then
-    _ci=$($CMD_STAT -c '%n %Y %s' "$USER_CERT_DIR" "$USER_CERT_DIR"/* \
+    _ci=$($CMD_STAT -c '%n %Z %s' "$USER_CERT_DIR" "$USER_CERT_DIR"/* \
       "$CUSTOM_CERT_DIR" "$CUSTOM_CERT_DIR"/* "$1" "$1"/* \
       "$EXCLUDE_HASH_FILE" "$EXCLUDE_SUBJ_FILE" 2>/dev/null | $CMD_MD5SUM 2>/dev/null)
   else
@@ -795,10 +800,10 @@ cmd_certs() {
       _n=$((_n + 1))
       [ "$_n" -gt "$CERTS_MAX" ] && continue
       _base="${_f##*/}"
-      if cert_is_excluded "$_f" "$_store"; then
-        _t=x
-      elif cert_in "$_f" "$_store"; then
+      if cert_live "$_f" "$_store"; then
         if _t=$(cert_gap "$_f" "$_store"); then _t="g$_t"; else _t=1; fi
+      elif cert_excluded "$_f"; then
+        _t=x
       else
         _t=0
       fi
