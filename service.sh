@@ -110,7 +110,7 @@ ev_start_inotifyd() {
   fi
   "$BUSYBOX" inotifyd - "$@" >&3 2>"$WATCH_ERR_FILE" &
   EV_PID=$!
-  echo "$EV_PID" >"$INOTIFYD_PID_FILE"
+  write_pid_file "$INOTIFYD_PID_FILE" "$EV_PID"
   # A bad path makes inotifyd exit at once; a real check beats any guess.
   sleep 1
   if pid_alive "$EV_PID"; then
@@ -337,9 +337,9 @@ poll_loop() {
 }
 
 # ── The watcher itself ────────────────────────────────────────────────────────
-# run_watcher [boot] - with "boot" a start that cannot make its lock or write its
-# number (a full /data) waits until it can; without, it gives up as the caller
-# waits for it.
+# run_watcher [boot] - with "boot" a start that cannot make its lock or store its
+# number (a /data so full that not even a link fits) waits until it can; without,
+# it gives up as the caller waits for it.
 run_watcher() {
   # At boot this runs long after the script read its config.
   _load_log_level
@@ -372,10 +372,8 @@ run_watcher() {
       fi
       [ "$_rw_moved" = 1 ] || daemon_detach
       _rw_moved=1
-      # Without its number there nothing could ever stop it. On a full /data that
-      # goes into a link, as in lock_acquire; an old link would be written through.
-      rm -f "$WATCH_PID_FILE" 2>/dev/null
-      { echo "$$" >"$WATCH_PID_FILE" || { rm -f "$WATCH_PID_FILE" && ln -s "$$" "$WATCH_PID_FILE"; }; } 2>/dev/null && break
+      # Without its number there nothing could ever stop it.
+      write_pid_file "$WATCH_PID_FILE" "$$" && break
       lock_release "$WATCH_LOCK"
       _rw_no=$WATCH_PID_FILE
     elif [ -d "$WATCH_LOCK" ]; then

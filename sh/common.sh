@@ -73,7 +73,7 @@ WATCH_MASK="nwdmyDM"     # cert dirs: create, close_write, delete, moves, self
 WATCH_PARENT_MASK="nydm" # parent: cacerts-added created / deleted / moved
 WATCH_DEBOUNCE=2         # s of quiet after the last event before syncing
 WATCH_MAX_DELAY=10       # s - sync anyway if events never stop
-WATCH_TICK=60            # s - idle wake-up to health-check inotifyd; pause of a boot start without room for its lock or pid
+WATCH_TICK=60            # s - idle wake-up to health-check inotifyd; pause of a boot start that cannot store its lock or pid
 WATCH_RESTART_MAX=5      # unexpected inotifyd deaths allowed ...
 WATCH_RESTART_WINDOW=600 # ... within this many seconds, then poll mode
 POLL_INTERVAL=30         # s between poll-mode fingerprints
@@ -668,9 +668,16 @@ pid_is() {
   grep -q -F -- "$2" "/proc/$1/cmdline" 2>/dev/null
 }
 
-# pid_text <file> - what <file> holds. A lock taken on a full /data has its pid
-# as the target of a link (lock_acquire).
+# pid_text <file> - what <file> holds. On a full /data a pid is the target of a
+# link (lock_acquire, write_pid_file).
 pid_text() { cat "$1" 2>/dev/null || readlink "$1" 2>/dev/null; }
+
+# write_pid_file <file> <pid> - as a link where no block is left for a file. An old
+# link goes first, it would be written through.
+write_pid_file() {
+  rm -f "$1" 2>/dev/null
+  { echo "$2" >"$1" || { rm -f "$1" && ln -s "$2" "$1"; }; } 2>/dev/null
+}
 
 # read_pid_file <file> - prints the number in <file>, or 0.
 read_pid_file() {

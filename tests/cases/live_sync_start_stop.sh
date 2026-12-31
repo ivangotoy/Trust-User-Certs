@@ -79,6 +79,7 @@ lw_worker() {
 #                files are in the store, not yet readable for apps)
 #   no_room      nothing can be written to /data (as on a full disk; a folder,
 #                an empty file or a link still fits in)
+#   no_link      with no_room: not even a link for a number fits in
 #   no_lock      not even the folder of the watcher lock can be made
 #   no_events    inotifyd does not work any more
 #   signals      every signal the module has sent
@@ -101,6 +102,8 @@ case "$1" in
   inotifyd) ;;
   *) exit 1 ;;
 esac
+# These notes are of the row, not on the full disk.
+ulimit -S -f "$(ulimit -H -f)"
 echo "$$" >>"$TUC_ROOT/ino.pids"
 echo "$$" >"$TUC_ROOT/ino.last"
 n=0
@@ -184,6 +187,10 @@ chown() {
 kill() {
   echo "$*" >>"$R/signals"
   command kill "$@"
+}
+ln() {
+  case "$*" in *.pid) [ ! -e "$R/no_link" ] || return 1 ;; esac
+  command ln "$@"
 }
 mkdir() {
   case "$*" in *watch.lock) [ ! -e "$R/no_lock" ] || return 1 ;; esac
@@ -1064,15 +1071,17 @@ test_force_sync_during_an_off_starts_none() { lw_row lw_sync_during_off events p
 
 # -- a watcher whose number cannot be written --
 
-lw_full_boot() {
-  lw_device "$1"
-  run_mod post-fs-data.sh
+# lw_full <link|none> - the disk is full; a number still fits in as a link, or not.
+lw_full() {
+  [ "$1" = link ] || : >"$TUC_ROOT/no_link"
   : >"$TUC_ROOT/no_room"
-  lw_start a
-  # It runs or it waits; then there is space again.
-  lw_until "[ -e '$TUC_ROOT/loop.$LW_PID' ] || [ -d '$TUC_DATA/locks/watch.lock' ] || ! ws_alive $LW_PID" "the boot does not come to its watcher"
-  /bin/sleep 0.5
-  rm -f "$TUC_ROOT/no_room"
+}
+lw_space() { rm -f "$TUC_ROOT/no_room" "$TUC_ROOT/no_link"; }
+
+lw_full_boot() {
+  lw_full_wait "$1" none
+  lw_space
+  lw_go wait
   lw_one "space again" "$LW_PID"
   assert_eq "$(lw_st WATCHER)" running "status"
   assert_eq "$(lw_line sync --sync)" "rc=0 " "Force Sync"
@@ -1083,7 +1092,7 @@ lw_full_boot() {
 test_boot_without_room_for_the_number_starts_later() { lw_row lw_full_boot events poll; }
 
 # A link needs no block: with its number in one the watcher runs on the full
-# disk already, and a removed certificate does not have to wait for space.
+# disk already.
 lw_full_works() {
   lw_device "$1"
   run_mod post-fs-data.sh
@@ -1116,43 +1125,47 @@ lw_old_link() {
 }
 test_start_replaces_the_link_of_a_dead_watcher() { lw_row lw_old_link events,space poll,space events,full poll,full; }
 
-# lw_full_wait <events|poll> - the disk is full and the boot flow (LW_PID) stands
-# at the gate "wait": in its pause before it looks again, or as a watcher.
+# lw_full_wait <events|poll> <link|none> - the disk is full and the boot flow
+# (LW_PID) stands at the gate "wait": as a watcher that has its number (link), or
+# in the pause before it looks for space again (none).
 lw_full_wait() {
   lw_device "$1"
   run_mod post-fs-data.sh
-  : >"$TUC_ROOT/no_room"
+  lw_full "$2"
   cat >"$TUC_ROOT/more.sh" <<'M'
 [ "${LW_NAME:-}" != a ] || {
   eval "$(sed -n '/^sleep() {/,/^}/p' "$R/hooks.sh" | sed '1s/sleep/lw_sleep/')"
   sleep() {
     lw_sleep "$@"
-    [ "$1" = 0 ] || { [ ! -e "$R/no_room" ] && [ ! -e "$R/at.wait" ]; } || lw_gate wait
+    [ "$1" = 0 ] || { [ ! -e "$R/no_room" ] && [ ! -e "$R/at.wait" ]; } || { lw_gate wait; lw_room; }
   }
 }
 M
   lw_gate_at wait
   lw_start a
-  lw_until "[ -e '$TUC_ROOT/at.wait' ] || [ -e '$TUC_ROOT/loop.$LW_PID' ]" "the boot neither waits nor runs a watcher"
+  lw_reached wait
+  if [ "$2" = link ]; then v=$LW_PID; else v=""; fi
+  assert_eq "$(lw_named)" "$v" "precondition: number in watcher.pid"
 }
 
 # Off comes when there is space again and the boot has not looked yet.
 lw_full_boot_off() {
-  lw_full_wait "$1"
-  rm -f "$TUC_ROOT/no_room"
+  lw_full_wait "$1" none
+  lw_space
   assert_eq "$(lw_line off --config LIVE_SYNC 0)" "watcher=stopped rc=0 " "off"
   lw_go wait
   lw_none "off while the boot waits for space"
 }
 test_off_while_the_boot_waits_for_room_starts_no_watcher() { lw_row lw_full_boot_off events poll; }
 
-# The uninstaller comes while the disk is full, or when there was space again.
+# The uninstaller comes while the disk is full (link, none: lw_full_wait), or when
+# there was space again.
 # It reads the number for itself: a watcher it does not find would go on and
 # make the data folder again.
 lw_full_uninstall() {
-  lw_full_wait "$1"
+  if [ "$2" = link ]; then lw_full_wait "$1" link; else lw_full_wait "$1" none; fi
   if [ "$2" = space ]; then
-    rm -f "$TUC_ROOT/no_room"
+    lw_space
     lw_go wait
     lw_until "[ -e '$TUC_ROOT/loop.$LW_PID' ]" "no watcher with space again"
   fi
@@ -1162,35 +1175,36 @@ lw_full_uninstall() {
   assert_eq "$(lw_inotifyds)" 0 "inotifyd processes"
   assert_no_file "$TUC_DATA" "data folder"
 }
-test_uninstall_ends_a_watcher_started_on_a_full_disk() { lw_row lw_full_uninstall events,full poll,full events,space poll,space; }
+test_uninstall_ends_a_watcher_started_on_a_full_disk() { lw_row lw_full_uninstall events,link poll,link events,none poll,none events,space poll,space; }
 
 lw_full_start() {
   lw_device "$1"
   run_mod post-fs-data.sh
-  : >"$TUC_ROOT/no_room"
+  lw_full "$2"
   out=$(lw_line start --watch-start)
   # Told as failed and gone, or told as started and to be found.
   lw_rest "a start on a full disk"
   n=$(lw_procs | wc -l)
-  case "$out$((n))" in
-    "watcher=failed rc=1 0") ;;
-    "watcher=started rc=0 1") assert_eq "$(lw_named)" "$(lw_procs)" "number in watcher.pid" ;;
+  case "$2 $out$((n))" in
+    "none watcher=failed rc=1 0") ;;
+    "link watcher=started rc=0 1") assert_eq "$(lw_named)" "$(lw_procs)" "number in watcher.pid" ;;
     *) fail "answer '$out' with $((n)) watcher(s)" ;;
   esac
-  rm -f "$TUC_ROOT/no_room"
+  lw_space
   lw_run sync --sync >/dev/null
   lw_one "Force Sync with space again"
   assert_eq "$(lw_line off --watch-stop)" "watcher=stopped rc=0 " "stop"
   lw_none "after the stop"
 }
-test_start_without_room_for_the_number_leaves_none_behind() { lw_row lw_full_start events poll; }
+test_start_without_room_for_the_number_leaves_none_behind() { lw_row lw_full_start events,link poll,link events,none poll,none; }
 
 # -- a watcher that was ended hard --
 
-# <engine of the dead one> <engine of the new one>
+# <engine of the dead one> <engine of the new one> <space|full>
 lw_hard_end() {
   lw_device "$1"
   shift
+  [ "$2" = space ] || lw_full link
   lw_boot a
   lw_kill "$LW_PID"
   assert_eq "$(lw_inotifyds)" 1 "precondition: its inotifyd is left"
@@ -1203,7 +1217,7 @@ lw_hard_end() {
   assert_eq "$(lw_line off --watch-stop)" "watcher=stopped rc=0 " "stop"
   assert_eq "$(lw_inotifyds)" 0 "inotifyd processes after the stop"
 }
-test_new_watcher_ends_the_inotifyd_of_a_dead_one() { lw_row lw_hard_end events,events events,poll; }
+test_new_watcher_ends_the_inotifyd_of_a_dead_one() { lw_row lw_hard_end events,events,space events,poll,space events,events,full events,poll,full; }
 
 # The number the dead one left is now that of somebody else.
 lw_foreign_inotifyd() {
