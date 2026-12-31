@@ -910,3 +910,18 @@ EOF
   assert_no_grep "not in store" "$TUC_ROOT/page.out" "cards"
   assert_no_grep "wrong file name" "$TUC_ROOT/page.out" "cards"
 }
+
+# The rule names only the second certificate of a custom file. The first one
+# is also installed as a user certificate, and no rule takes that out.
+test_user_certificate_stays_when_a_rule_takes_out_the_custom_file_over_it() {
+  for sdk in 33 34; do
+    parts_dev "$sdk"
+    user_cert test-ca.pem "$TEST_HASH.0"
+    parts_inject
+    parts_file two-with-text test >"$CERTS/$TEST_HASH.0"
+    echo 'CN=two' >"$TUC_DATA/exclude_subjects"
+    parts_sync "SDK $sdk"
+    assert_grep "Excluded by subject" "$TUC_LOG" "SDK $sdk: precondition: the rule fits"
+    assert_only "$STORE/$TEST_HASH.0" test "SDK $sdk"
+  done
+}

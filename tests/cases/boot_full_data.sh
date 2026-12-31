@@ -702,3 +702,14 @@ test_commands_with_other_locks_on_a_full_disk() {
   assert_eq "$(run_mod service.sh --force-inject)" "rc=1" "--force-inject"
   assert_eq "$(fd_seconds)" 20 "--force-inject: seconds"
 }
+
+# No lock can be made either: the early boot script injects all the same and
+# ends without an error.
+test_early_boot_script_with_a_full_disk_injects_and_ends_well() {
+  fd_device 33
+  user_cert test-ca.pem "$TEST_HASH.0"
+  fd_full
+  run_mod post-fs-data.sh
+  assert_eq "$?" 0 "exit status"
+  assert_file "$TUC_SYS/$TEST_HASH.0" "injected"
+}

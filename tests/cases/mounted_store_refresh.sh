@@ -613,3 +613,26 @@ test_android14_restart_swaps_the_whole_set() {
   done
   assert_eq "$(stat_of INJECT_OK)" 1 "INJECT_OK"
 }
+
+# A sync that comes while the early boot script refreshes the store would
+# rebuild the stage under it: it is told that another one is running.
+test_sync_during_a_restart_is_kept_out() {
+  msr_booted
+  msr_user_gone "$OTHER_HASH.0"
+  cat >"$TUC_ROOT/hooks.sh" <<'H'
+case "$1" in
+  --sync) ;;
+  *) log_info() {
+    _log INFO "$*"
+    case "$1" in "Staged "*) sh "$MODDIR/service.sh" --sync >"$R/other.out" 2>&1 ;; esac
+  } ;;
+esac
+H
+  msr_restart
+  rm -f "$TUC_ROOT/hooks.sh"
+  assert_grep "^busy=1" "$TUC_ROOT/other.out" "the sync in between"
+  # shellcheck disable=SC2086 # a list of names
+  msr_store_is "after the restart" $MSR_STOCK "$TEST_HASH.0"
+  msr_said_ok "after the restart"
+  assert_no_file "$TUC_DATA/locks/sync.lock" "lock left behind"
+}
