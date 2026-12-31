@@ -38,12 +38,21 @@ TAB=$(printf '\t')
 
 watcher_pid() { read_pid_file "$WATCH_PID_FILE"; }
 
-watcher_is_running() { pid_is "$(watcher_pid)" "$WATCHER_ID"; }
+# watcher_is <pid> - a boot flow or a --watch, not another command of this module
+# that got the old number after a reboot.
+watcher_is() {
+  pid_is "$1" "$WATCHER_ID" || return 1
+  case "$(tr '\000' ' ' <"/proc/$1/cmdline" 2>/dev/null)" in
+    *"$WATCHER_ID --watch "*) ;;
+    *"$WATCHER_ID --"*) return 1 ;;
+  esac
+}
+
+watcher_is_running() { watcher_is "$(watcher_pid)"; }
 
 # inotifyd_is <pid> - our inotifyd: its argv holds the watched parent dir.
 inotifyd_is() { pid_is "$1" "inotifyd" && pid_is "$1" "$USER_CERT_PARENT"; }
 
-# Runtime files are never trusted across a boot.
 watcher_clear_runtime() {
   rm -f "$WATCH_PID_FILE" "$INOTIFYD_PID_FILE" "$WATCH_FIFO" "$WATCH_ERR_FILE" 2>/dev/null
 }
@@ -59,6 +68,13 @@ watcher_shutdown() {
   _load_log_level
   log_info "Watcher stopped (pid $$)"
   exit 0
+}
+
+# watcher_term - the signal trap. A sync of its own is not cut half way (a removed
+# CA would stay trusted): the loops look at WATCH_END once it is through.
+WATCH_END=0
+watcher_term() {
+  if [ "$(read_pid_file "$SYNC_LOCK/pid")" = "$$" ]; then WATCH_END=1; else watcher_shutdown; fi
 }
 
 # ── Event engine: busybox inotifyd -> FIFO on fd 3 -> builtin read ────────────
@@ -167,6 +183,7 @@ ev_loop() {
   fi
 
   while :; do
+    [ "$WATCH_END" = 0 ] || watcher_shutdown
     if [ "$_pending" = 1 ]; then _t=$WATCH_DEBOUNCE; else _t=$WATCH_TICK; fi
     uptime_s
     _t0=$UPTIME_S
@@ -292,6 +309,7 @@ poll_loop() {
     do_live_sync
   fi
   while :; do
+    [ "$WATCH_END" = 0 ] || watcher_shutdown
     # sleep & wait: a TERM arrives while waiting and the trap runs at once.
     sleep "$POLL_INTERVAL" &
     POLL_SLEEP_PID=$!
@@ -319,8 +337,9 @@ poll_loop() {
 }
 
 # ── The watcher itself ────────────────────────────────────────────────────────
-# run_watcher [boot] - with "boot" a start that cannot make its lock (a full
-# /data) waits until it can; without, it gives up as the caller waits for it.
+# run_watcher [boot] - with "boot" a start that cannot make its lock or write its
+# number (a full /data) waits until it can; without, it gives up as the caller
+# waits for it.
 run_watcher() {
   # At boot this runs long after the script read its config.
   _load_log_level
@@ -328,16 +347,46 @@ run_watcher() {
   # pass the check, and the one whose PID is overwritten could never be
   # stopped.
   _rw_said=0
-  while ! lock_acquire "$WATCH_LOCK" 5; do
-    if [ -d "$WATCH_LOCK" ]; then
+  _rw_moved=0
+  while :; do
+    _rw_no=$WATCH_LOCK
+    if lock_acquire "$WATCH_LOCK" 5; then
+      # Turned off while this start waited: that stop found no watcher to end.
+      # One typed by hand (without TUC_BY_CFG) runs with Live Sync off too.
+      if { [ "${1:-}" = boot ] || [ "${TUC_BY_CFG:-}" = 1 ]; } && [ "$(read_cfg LIVE_SYNC)" != "1" ]; then
+        lock_release "$WATCH_LOCK"
+        return 0
+      fi
+      if watcher_is_running && [ "$(watcher_pid)" != "$$" ]; then
+        lock_release "$WATCH_LOCK"
+        log_warn "Watcher already running (pid $(watcher_pid)) - not starting a second one"
+        return 0
+      fi
+      # The boot scripts ran again while this boot flow waited: the newer one
+      # starts the watcher.
+      _rw_new=$(read_stat LIVESYNC_PID)
+      if [ "${1:-}" = boot ] && [ "$_rw_new" != "$$" ] && watcher_is "$_rw_new"; then
+        lock_release "$WATCH_LOCK"
+        log_info "A newer boot flow runs (pid $_rw_new) - it starts the watcher"
+        return 0
+      fi
+      [ "$_rw_moved" = 1 ] || daemon_detach
+      _rw_moved=1
+      # Without its number there nothing could ever stop it. On a full /data that
+      # goes into a link, as in lock_acquire; an old link would be written through.
+      rm -f "$WATCH_PID_FILE" 2>/dev/null
+      { echo "$$" >"$WATCH_PID_FILE" || { rm -f "$WATCH_PID_FILE" && ln -s "$$" "$WATCH_PID_FILE"; }; } 2>/dev/null && break
+      lock_release "$WATCH_LOCK"
+      _rw_no=$WATCH_PID_FILE
+    elif [ -d "$WATCH_LOCK" ]; then
       log_warn "Another watcher start or stop is running - not starting a watcher"
       return 0
     fi
     if [ "${1:-}" != boot ]; then
-      log_warn "Cannot create $WATCH_LOCK (is /data full?) - not starting a watcher"
+      log_warn "Cannot write $_rw_no (is /data full?) - not starting a watcher"
       return 0
     fi
-    [ "$_rw_said" = 1 ] || log_warn "Cannot create $WATCH_LOCK (is /data full?) - the watcher starts once that works"
+    [ "$_rw_said" = 1 ] || log_warn "Cannot write $_rw_no (is /data full?) - the watcher starts once that works"
     _rw_said=1
     sleep "$WATCH_TICK"
     _load_log_level
@@ -345,23 +394,12 @@ run_watcher() {
     # module uninstalled meanwhile again.
     [ "$(read_cfg LIVE_SYNC)" = "1" ] || return 0
   done
-  # Turned off while this start waited: that stop found no watcher to end.
-  if [ "${1:-}" = boot ] && [ "$(read_cfg LIVE_SYNC)" != "1" ]; then
-    lock_release "$WATCH_LOCK"
-    return 0
-  fi
-  if watcher_is_running && [ "$(watcher_pid)" != "$$" ]; then
-    lock_release "$WATCH_LOCK"
-    log_warn "Watcher already running (pid $(watcher_pid)) - not starting a second one"
-    return 0
-  fi
-
-  daemon_detach
-  # Traps first, PID file second: a stop request can never find a PID whose
-  # owner would ignore it.
-  trap 'watcher_shutdown' TERM INT HUP
-  echo "$$" >"$WATCH_PID_FILE"
+  # Before the lock goes: a stop never finds a PID that has no trap yet.
+  trap 'watcher_term' TERM INT HUP
   lock_release "$WATCH_LOCK"
+  # An inotifyd left by a watcher that was killed hard.
+  EV_PID=$(read_pid_file "$INOTIFYD_PID_FILE")
+  ev_stop_inotifyd
 
   # Never inherit a lock from a process that died mid-sync: lock_is_held
   # drops a dead owner's lock itself. Nothing more is removed, as a sync may
@@ -387,7 +425,12 @@ run_watcher() {
   poll_loop
 }
 
+# watch_lock_wait - lets a start or stop under way end first. A stop can wait 30 s
+# for a sync, longer than the lock itself is waited for.
+watch_lock_wait() { [ -d "$WATCH_LOCK" ] && lock_acquire "$WATCH_LOCK" 40 && lock_release "$WATCH_LOCK"; }
+
 cmd_watch_start() {
+  watch_lock_wait
   if watcher_is_running; then
     log_debug "Watcher already running (pid $(watcher_pid))"
     echo "watcher=already-running"
@@ -419,6 +462,7 @@ cmd_watch_start() {
 }
 
 cmd_watch_stop() {
+  watch_lock_wait
   # From the PID file read to its removal under WATCH_LOCK: a start
   # writing its PID in between would leave a watcher nothing can find. A stop
   # that cannot take the lock touches nothing and reports a failure, since
@@ -434,14 +478,17 @@ cmd_watch_stop() {
     return 1
   fi
   _p=$(watcher_pid)
-  if pid_is "$_p" "$WATCHER_ID"; then
+  # After a reboot the old number can be that of this very process.
+  if [ "$_p" != "$$" ] && watcher_is "$_p"; then
     kill "$_p" 2>/dev/null
-    # The watcher's TERM trap exits within a fraction of a second; poll in
-    # 0.2 s steps (1 s where sleep has no fractions), give up after ~4 s.
-    _i=0
-    while pid_alive "$_p" && [ "$_i" -lt 20 ]; do
+    # An idle watcher exits within a fraction of a second, one in a sync ends
+    # that first (watcher_term); poll in 0.2 s steps (1 s where sleep has no
+    # fractions), give up after 30 s.
+    uptime_s
+    _i=$UPTIME_S
+    while pid_alive "$_p" && [ $((UPTIME_S - _i)) -lt 30 ]; do
       sleep 0.2 2>/dev/null || sleep 1
-      _i=$((_i + 1))
+      uptime_s
     done
     if pid_alive "$_p"; then
       # Children first: they are found by parent pid, and a dead watcher's
@@ -521,6 +568,7 @@ cmd_sync() {
   # started from the WebUI and died with the manager app. Bring it back.
   if [ "$(read_cfg LIVE_SYNC)" = "1" ] && ! watcher_is_running; then
     log_warn "Watcher was not running - starting it"
+    export TUC_BY_CFG=1
     cmd_watch_start >/dev/null
     if watcher_is_running; then
       echo "watcher=restarted"
@@ -596,6 +644,7 @@ cmd_config() {
 
   if [ "$1" = "LIVE_SYNC" ]; then
     if [ "$2" = "1" ]; then
+      export TUC_BY_CFG=1
       cmd_watch_start
       return $?
     else
@@ -652,7 +701,8 @@ cmd_status() {
   if watcher_is_running; then
     _wstate="running"
   elif [ "$(read_cfg LIVE_SYNC)" = "1" ]; then
-    _wstate="dead"
+    # The boot flow has its own number there until its watcher runs.
+    if watcher_is "$(read_stat LIVESYNC_PID)"; then _wstate="starting"; else _wstate="dead"; fi
   else
     _wstate="disabled"
   fi
@@ -789,10 +839,11 @@ boot_flow() {
   log_rotate
   log_sep "service.sh boot (SDK $SDK)"
   log_tools
-  # PIDs from the previous boot mean nothing now (and may belong to anything).
-  watcher_clear_runtime
+  # After a soft restart (KernelSU, APatch) the old watcher still runs. PIDs from
+  # before a real reboot may belong to anything: the stop checks them.
+  cmd_watch_stop >/dev/null
   repair_user_cert_dir
-  write_stats "BOOT_STAGE=service"
+  write_stats "BOOT_STAGE=service" "LIVESYNC_PID=$$"
 
   if _z=$(wait_for_zygote 60); then
     log_info "Zygote ready after ${_z}s"

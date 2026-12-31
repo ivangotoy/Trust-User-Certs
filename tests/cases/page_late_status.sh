@@ -580,7 +580,8 @@ J
 }
 
 # In the background, so that no refresh comes in between: the page gives up on
-# a Live Sync command after 40 seconds.
+# a Live Sync command, but not before 40 seconds (a stop can take its time) and
+# not later than after two minutes.
 test_lost_switch_command_frees_the_switch_at_its_limit() {
   late_node || return 0
   late_dev 1 1
@@ -591,10 +592,16 @@ module.exports = async (page) => {
   p.lose('--config LIVE_SYNC');
   await tapSwitch();
   await p.later(39900);
-  await tapSwitch();
-  p.is('sent just before the limit', sent('LIVE_SYNC'), '0');
-  await p.later(200);
-  p.is('the switch just after it', on(), '1');
+  const busy = () => p.el('sw-livesync').classList.contains('busy');
+  let s = 39.9;
+  for (; busy() && s < 120; s++) {
+    await tapSwitch();
+    p.is('sent before the limit, after ' + s + ' s', sent('LIVE_SYNC'), '0');
+    await p.later(1000);
+  }
+  p.is('the switch works before the limit', s > 40, true);
+  p.is('the switch works two minutes later', busy(), false);
+  p.is('the switch just after the limit', on(), '1');
   await tapSwitch();
   p.is('sent just after it', sent('LIVE_SYNC'), '0 0');
   p.is('the switch after the second try', on(), '0');
@@ -634,7 +641,7 @@ module.exports = async (page) => {
   p.lose('--status');
   const level1 = p.hold('--config LOG_LEVEL');
   await pick('2');
-  await p.later(75000);
+  await p.later(155000);
   p.is('what the page shows', on() + level(), '02');
   p.is('the level card is at rest', p.el('card-loglevel').classList.contains('loading'), false);
   await tapSwitch();

@@ -94,7 +94,7 @@ The other two options in *Install a certificate* - *VPN & app user certificate* 
 
 - **Module status** - `WORKING` / `READY` / `PARTIAL` / `FAILED` / `NOT WORKING` / `BLOCKED`, store certificate count, trusted user certificates, trusted custom certificates, fail counter
 - **Certificates** - every user and custom certificate (PEM or DER) with its file name and format, subject, issuer, validity dates, serial, source badge, and whether it actually reached the system store. A file named wrong for Android gets a *wrong file name* tag with the name it needs
-- **Live Sync** - toggle that starts and stops the watcher immediately, plus mode (event-driven / polling), PID, sync count and restarts
+- **Live Sync** - toggle that starts and stops the watcher (a sync that is running ends first), plus mode (event-driven / polling), PID, sync count and restarts
 - **Log level** - errors only / normal / verbose
 - **Actions** - Force Inject, Force Sync, Reset Fail Counter
 - **Service log** - timestamped, filterable by INFO / WARN / ERR / DBG, with a size indicator and a clear button

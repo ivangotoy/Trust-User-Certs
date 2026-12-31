@@ -23,10 +23,11 @@ STATS_LOCK="$LOCK_DIR/stats.lock"
 CONFIG_LOCK="$LOCK_DIR/config.lock"
 SYNC_LOCK="$LOCK_DIR/sync.lock"
 # Held by a watcher start from its running check to its pid file write, and
-# by --watch-stop from its pid file read to its runtime clear.
+# by a stop (--watch-stop, the boot flow) from its pid file read to its runtime
+# clear.
 WATCH_LOCK="$LOCK_DIR/watch.lock"
 WATCH_PID_FILE="$DATA_DIR/watcher.pid"
-# Live Sync runtime files (removed at every boot, never trusted across one).
+# Live Sync runtime files (removed at every boot).
 INOTIFYD_PID_FILE="$DATA_DIR/inotifyd.pid"
 WATCH_FIFO="$DATA_DIR/watch.fifo"
 WATCH_ERR_FILE="$DATA_DIR/inotifyd.err"
@@ -72,7 +73,7 @@ WATCH_MASK="nwdmyDM"     # cert dirs: create, close_write, delete, moves, self
 WATCH_PARENT_MASK="nydm" # parent: cacerts-added created / deleted / moved
 WATCH_DEBOUNCE=2         # s of quiet after the last event before syncing
 WATCH_MAX_DELAY=10       # s - sync anyway if events never stop
-WATCH_TICK=60            # s - idle wake-up to health-check inotifyd; pause of a boot start without a lock
+WATCH_TICK=60            # s - idle wake-up to health-check inotifyd; pause of a boot start without room for its lock or pid
 WATCH_RESTART_MAX=5      # unexpected inotifyd deaths allowed ...
 WATCH_RESTART_WINDOW=600 # ... within this many seconds, then poll mode
 POLL_INTERVAL=30         # s between poll-mode fingerprints
@@ -522,12 +523,15 @@ ns_run() {
     if [ "$_nr_n" -ge "$NS_JOBS" ]; then
       # shellcheck disable=SC2086 # the pid list is split on purpose
       wait $_nr_jobs
+      # A stop that arrives during a sync ends a wait early: once more.
+      # shellcheck disable=SC2086
+      wait $_nr_jobs 2>/dev/null
       _nr_jobs=""
       _nr_n=0
     fi
   done
   # shellcheck disable=SC2086
-  [ -n "$_nr_jobs" ] && wait $_nr_jobs
+  [ -n "$_nr_jobs" ] && { wait $_nr_jobs; wait $_nr_jobs 2>/dev/null; }
   unset _nr_out _nr_pids _nr_jobs _nr_n _nr_p
   return 0
 }
