@@ -48,6 +48,16 @@ rm -f "$LOCK_DIR"/ns_bind.* "$LOCK_DIR"/ns_unmount.* 2>/dev/null
 write_stats "BOOT_STAGE=post-fs-data" "LIVESYNC_STATUS=stopped" "LIVESYNC_PID=0"
 
 FAIL_COUNT=$(read_fail_count)
+# KernelSU can run the boot scripts twice in one boot: the boot counted last is not
+# counted again. A soft restart is a boot of its own - it has the same boot_id, but
+# the root manager sets sys.boot_completed to 0 before it.
+BOOT_ID=""
+{ read -r BOOT_ID <"$PROC_DIR/sys/kernel/random/boot_id"; } 2>/dev/null
+if [ -n "$BOOT_ID" ] && [ "$(read_stat COUNTED_BOOT)" = "$BOOT_ID $FAIL_COUNT" ] &&
+  [ "$(getprop sys.boot_completed 2>/dev/null)" != 0 ] && ! guard_blocked; then
+  log_info "Boot scripts run again in the same boot - it stays counted once"
+  FAIL_COUNT=$((FAIL_COUNT - 1))
+fi
 if [ "$FAIL_COUNT" -ge "$FAIL_LIMIT" ]; then
   log_error "Boot fail counter is $FAIL_COUNT (limit $FAIL_LIMIT) - injection disabled to prevent a bootloop."
   log_error "Reset it from the WebUI or with: sh $MODDIR/service.sh --reset-fail"
@@ -60,11 +70,14 @@ fi
 # Counted up here, cleared in service.sh once the device has actually finished
 # booting. Clearing it right after a successful mount (as v2 did) made the
 # bootloop guard useless.
-write_fail_count $((FAIL_COUNT + 1)) ||
-  log_error "Boot attempt could not be counted (fail counter stays at $FAIL_COUNT)"
+COUNTED="$BOOT_ID $((FAIL_COUNT + 1))"
+write_fail_count $((FAIL_COUNT + 1)) || {
+  COUNTED=""
+  log_error "Boot attempt could not be counted (fail counter stays at $(read_fail_count))"
+}
 # Not blocked (also after a counter reset by hand): no marker may survive.
 rm -f "$BLOCK_MARKER" 2>/dev/null
-write_stats "BLOCKED=0"
+write_stats "BLOCKED=0" "COUNTED_BOOT=$COUNTED"
 
 if [ "$SDK" -le 33 ]; then
   # After a soft restart a sync can start meanwhile: it would rebuild the stage

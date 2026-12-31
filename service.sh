@@ -841,6 +841,10 @@ cmd_clear_log() {
 
 # ── Boot flow ─────────────────────────────────────────────────────────────────
 boot_flow() {
+  # KernelSU loaded with Android already up runs no post-fs-data.sh. Asked before
+  # any wait: in a soft restart that stage did run, and may have blocked the boot.
+  _late=0
+  [ "${KSU_LATE_LOAD:-}" = 1 ] && [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ] && _late=1
   log_rotate
   log_sep "service.sh boot (SDK $SDK)"
   log_tools
@@ -856,10 +860,11 @@ boot_flow() {
     log_warn "Zygote not seen after ${_z}s - continuing"
   fi
 
-  # Android >= 14: the injection deferred by post-fs-data.sh happens here.
+  # Android >= 14: the injection deferred by post-fs-data.sh happens here, and
+  # after a late load that of every version.
   # This block MUST run before the LIVE_SYNC check below - in v2 the early
   # `exit 0` for a disabled Live Sync also skipped the injection entirely.
-  if [ "$SDK" -ge 34 ]; then
+  if [ "$SDK" -ge 34 ] || [ "$_late" = 1 ]; then
     if guard_blocked; then
       log_error "Deferred inject skipped - bootloop guard is active"
     else
@@ -872,7 +877,7 @@ boot_flow() {
       else
         log_warn "No sync lock (held for 20 s, or is /data full?) - deferred inject runs without it"
       fi
-      if inject_high; then
+      if inject_full; then
         log_info "Deferred inject complete"
       else
         log_error "Deferred inject failed"
@@ -885,8 +890,12 @@ boot_flow() {
   # Reaching late_start with a booted system is the only honest signal that the
   # current injection did not put the device into a bootloop. A boot that the
   # guard blocked injected nothing, so it proves nothing: the counter stays
-  # until it is reset by hand.
-  if wait_for_prop sys.boot_completed 1 180; then
+  # until it is reset by hand. A slow phone gets 30 minutes: one in a boot loop
+  # restarts long before.
+  if wait_for_prop sys.boot_completed 1 180 || {
+    log_warn "sys.boot_completed is not 1 after 180 s - still waiting"
+    wait_for_prop sys.boot_completed 1 1620
+  }; then
     sleep "$SETTLE_SECONDS"
     if guard_blocked; then
       log_warn "Boot completed with the bootloop guard active - fail counter left at $(read_fail_count) until it is reset"

@@ -267,7 +267,7 @@
   <p>The trust store lives in the Conscrypt APEX (<code>/apex/com.android.conscrypt/cacerts</code>). It cannot be mounted over this early in boot, so <code>post-fs-data.sh</code> only marks the work as deferred; <code>service.sh</code> waits for zygote, then bind-mounts the merged set over the APEX path and <code>/system/etc/security/cacerts</code>, also in the mount namespaces of init, zygote and every app already running with <code>nsenter</code>. Zygote is found by its command line, since on some ROMs its process name is <code>main</code>.</p>
 
   <h3>Android 13 and older</h3>
-  <p>A tmpfs holding the merged set is mounted over <code>/system/etc/security/cacerts</code> at <code>post-fs-data</code>, before any app starts.</p>
+  <p>A tmpfs holding the merged set is mounted over <code>/system/etc/security/cacerts</code> at <code>post-fs-data</code>, before any app starts. KernelSU loaded late (with Android already up) skips that stage; <code>service.sh</code> mounts it then.</p>
 
   <h3>Verification</h3>
   <p>Every inject and sync is checked against the live store: the store must hold at least the staged set, and every user and custom certificate of that set must actually be there. On Android 14+ the overlay is also mounted in zygote, which every app is started from, and in <code>system_server</code> where it is missing there. If zygote still does not see it, the result is a failure; a <code>system_server</code> that cannot get it only gives a warning in the log. The result is <code>INJECT_OK</code> and a log line such as:</p>
