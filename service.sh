@@ -372,8 +372,10 @@ run_watcher() {
       fi
       [ "$_rw_moved" = 1 ] || daemon_detach
       _rw_moved=1
-      # Without its number in the file nothing could ever stop it.
-      echo "$$" 2>/dev/null >"$WATCH_PID_FILE" && break
+      # Without its number there nothing could ever stop it. On a full /data that
+      # goes into a link, as in lock_acquire; an old link would be written through.
+      rm -f "$WATCH_PID_FILE" 2>/dev/null
+      { echo "$$" >"$WATCH_PID_FILE" || { rm -f "$WATCH_PID_FILE" && ln -s "$$" "$WATCH_PID_FILE"; }; } 2>/dev/null && break
       lock_release "$WATCH_LOCK"
       _rw_no=$WATCH_PID_FILE
     elif [ -d "$WATCH_LOCK" ]; then

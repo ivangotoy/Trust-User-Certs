@@ -11,7 +11,8 @@ DATA_DIR="/data/adb/trust-user-certs"
 # are ours: a PID file can point at a recycled PID. Self-contained on purpose
 # (the module files may already be gone when this runs).
 tuc_pid() {
-  _p=$(cat "$1" 2>/dev/null)
+  # On a full /data the number is the target of a link.
+  _p=$(cat "$1" 2>/dev/null || readlink "$1" 2>/dev/null)
   case "$_p" in '' | *[!0-9]*) _p=0 ;; esac
   printf '%s' "$_p"
 }

@@ -389,6 +389,9 @@ lw_child() {
 
 # lw_over - ends every process of this device that is left.
 lw_over() {
+  # A row that ended before it had a device has none of its own: without a path
+  # the processes of all the other rows would match.
+  [ -n "${TUC_ROOT:-}" ] || return 0
   _lv_i=0
   while [ "$_lv_i" -lt 50 ]; do
     _lv_p=""
@@ -1078,6 +1081,40 @@ lw_full_boot() {
   lw_none "after off"
 }
 test_boot_without_room_for_the_number_starts_later() { lw_row lw_full_boot events poll; }
+
+# A link needs no block: with its number in one the watcher runs on the full
+# disk already, and a removed certificate does not have to wait for space.
+lw_full_works() {
+  lw_device "$1"
+  run_mod post-fs-data.sh
+  : >"$TUC_ROOT/no_room"
+  if [ "$2" = boot ]; then
+    lw_start a
+    lw_until "[ -e '$TUC_ROOT/loop.$LW_PID' ]" "no watcher after a boot on a full disk"
+  else
+    assert_eq "$(lw_line start --watch-start)" "watcher=started rc=0 " "start on a full disk"
+  fi
+  lw_one "on a full disk"
+  assert_eq "$(lw_st WATCHER)" running "status"
+  assert_eq "$(lw_line off --watch-stop)" "watcher=stopped rc=0 " "stop on a full disk"
+  lw_none "after the stop"
+}
+test_watcher_runs_and_stops_on_a_full_disk() { lw_row lw_full_works events,boot poll,boot events,start poll,start; }
+
+# The link of a watcher that was ended hard is still there: the new number does
+# not go through it into a file of that name.
+lw_old_link() {
+  lw_device "$1"
+  run_mod post-fs-data.sh
+  ln -s 7000077 "$TUC_DATA/watcher.pid"
+  [ "$2" = space ] || : >"$TUC_ROOT/no_room"
+  assert_eq "$(lw_line start --watch-start)" "watcher=started rc=0 " "start"
+  lw_one "beside an old link"
+  assert_no_file "$TUC_DATA/7000077" "written through the old link"
+  assert_eq "$(lw_line off --watch-stop)" "watcher=stopped rc=0 " "stop"
+  lw_none "after the stop"
+}
+test_start_replaces_the_link_of_a_dead_watcher() { lw_row lw_old_link events,space poll,space events,full poll,full; }
 
 # lw_full_wait <events|poll> - the disk is full and the boot flow (LW_PID) stands
 # at the gate "wait": in its pause before it looks again, or as a watcher.
