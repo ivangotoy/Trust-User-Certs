@@ -32,8 +32,17 @@ log_tools
 migrate_legacy
 
 # Locks never survive a reboot, nor do the namespace result files of an
-# inject the reboot cut short.
-rm -rf "$LOCK_DIR"/*.lock 2>/dev/null
+# inject the reboot cut short. After a soft restart a sync, or the stop that
+# waits for it, can still run: its lock stays.
+for _pf_l in "$LOCK_DIR"/*.lock; do
+  case "$_pf_l" in
+    "$SYNC_LOCK" | "$WATCH_LOCK")
+      _pf_p=$(read_pid_file "$_pf_l/pid")
+      [ "$_pf_p" != "$$" ] && lock_owner_alive "$_pf_p" && continue
+      ;;
+  esac
+  rm -rf "$_pf_l" 2>/dev/null
+done
 rm -f "$LOCK_DIR"/ns_bind.* "$LOCK_DIR"/ns_unmount.* 2>/dev/null
 
 write_stats "BOOT_STAGE=post-fs-data" "LIVESYNC_STATUS=stopped" "LIVESYNC_PID=0"

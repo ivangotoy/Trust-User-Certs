@@ -223,6 +223,7 @@ else
   fi
   case "$st_watcher" in
     running) echo "Live Sync: running (${st_mode:-?})" ;;
+    starting) echo "Live Sync: on, the watcher starts once the boot is complete" ;;
     dead) echo "Live Sync: on, but the watcher is not running" ;;
     *) echo "Live Sync: off" ;;
   esac

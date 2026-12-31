@@ -944,6 +944,9 @@ function renderLiveSync(st) {
       ? ' · ' + syncs + ' sync' + (syncs > 1 ? 's' : '') + ' · last ' + esc(fmtAgo(st.LAST_SYNC))
       : ' · no syncs yet';
     label.innerHTML = info;
+  } else if (st.WATCHER === 'starting') {
+    dot.className = 'rdot unknown';
+    label.innerHTML = '<b>STARTING</b> · once the boot is complete';
   } else if (st.WATCHER === 'disabled') {
     dot.className = 'rdot unknown';
     label.innerHTML = '<b>DISABLED</b> · changes wait for Force Sync or a reboot';
@@ -959,7 +962,7 @@ async function toggleLiveSync() {
   var turningOn = !sw.classList.contains('on');
   sw.classList.add('busy');
   try {
-    var out = parseKV(await svc('--config LIVE_SYNC ' + (turningOn ? '1' : '0'), 40000));
+    var out = parseKV(await svc('--config LIVE_SYNC ' + (turningOn ? '1' : '0'), 90000));
     if (out.rc === '0') {
       showToast(turningOn ? 'Live Sync started' : 'Live Sync stopped', 'ok');
     } else {
