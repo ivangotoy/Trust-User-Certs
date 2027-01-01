@@ -1470,6 +1470,21 @@ for r in json.load(open(sys.argv[1]))["rel"].values():
   ro_by_hand() {
     ro_new by-hand && ro_put by-hand 9 v2.0 main true "" && ro_put by-hand 10 v3.0 main true "$(printf 'versionCode 900\nnot ready')" && ro_run by-hand 9 "$RO_X"
   }
+  # work on a side branch from before a release, merged into main after it: a run on that work, then one on the merge
+  ro_side() {
+    ro_new side-branch "$(ro_sha newer)" && ro_run side-branch 10 "$(ro_sha newer)" \
+      && ro_git fetch -q "$RF/side-branch/forge/owner/repo.git" main && ro_git checkout -q --detach FETCH_HEAD \
+      && ro_git merge -q --no-ff -m "merge the side branch" "$(ro_sha side)" && ro_git rev-parse HEAD > "$RF/commit-side-merged" \
+      && ro_git push -q "$RF/side-branch/forge/owner/repo.git" HEAD:refs/heads/main || return 1
+    ro_copy side-branch side-merged && ro_run side-branch 9 "$(ro_sha side)" && ro_run side-merged 11 "$(ro_sha side-merged)"
+  }
+  # the built module of the next run has the next version
+  ro_next_version() {
+    ro_new next-version && ro_run next-version 9 "$RO_X" 'POST /assets any 1 jobended' \
+      && python3 -I -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z: z.writestr("module.prop", "id=mod\nversion=v1.1\nversionCode=22\nupdateJson=x\n")' "$RF/next-version/job/src/.ci-out/module.zip" \
+      && ro_run next-version 10 "$RO_X"
+  }
   ro_page() { ro_new list-page && ro_run list-page 9 "$RO_X" 'GET ^/releases$ any -1 html200'; }
 
   # what a run left: exit status, releases, tags, main
@@ -1492,7 +1507,7 @@ for r in json.load(open(sys.argv[1]))["rel"].values():
     if "$@"; then ok "$_t"
     else ko "$_t (rc=$(rf_rc "$_d" "$_n" 2>/dev/null), releases: $(tr '\n' ',' < "$RF/$_d/releases" 2>/dev/null) update.json $(cat "$RF/$_d/feed" 2>/dev/null)): $(ro_writes "$_d" | tr '\n' ';') $(tail -n 2 "$RF/$_d/log.$_n" 2>/dev/null | tr '\n' ' ')"; fi
   }
-  if ! { ro_commit newer "$RO_X" 60 && ro_commit moment "$RO_X" 0 && ro_commit original "$(ro_git rev-parse v1.0-ci7)" 120 \
+  if ! { ro_commit newer "$RO_X" 60 && ro_commit side "$RO_X" 30 && ro_commit moment "$RO_X" 0 && ro_commit original "$(ro_git rev-parse v1.0-ci7)" 120 \
       && ro_git checkout -q --detach "$RO_X" && ro_git merge -q --no-ff -m "merge the original project" "$(ro_sha original)" \
       && ro_git rev-parse HEAD > "$RF/commit-merged" && ro_commit later "$(ro_sha merged)" 180 \
       && ro_git checkout -q --orphan empty "$RO_X" && ro_git rm -q --cached .forgejo/update.json && rm "$RF/seed/.forgejo/update.json" \
@@ -1500,7 +1515,7 @@ for r in json.load(open(sys.argv[1]))["rel"].values():
     ko "$RO_ROWS: the fixture commits could not be made: $(tail -n 2 "$RF/ro.log" | tr '\n' ' ')"
   else
     ro_i=0
-    for _f in ro_after ro_left ro_feed_behind ro_same_moment ro_again ro_draft_ahead ro_earlier ro_first ro_tag_ahead ro_by_hand ro_page \
+    for _f in ro_after ro_left ro_feed_behind ro_same_moment ro_again ro_draft_ahead ro_earlier ro_first ro_tag_ahead ro_by_hand ro_page ro_side ro_next_version \
       "ro_original original-aside $RO_X $RO_X" "ro_original original-merged $(ro_sha later) $(ro_sha merged)"; do
       # shellcheck disable=SC2086
       $_f > "$RF/scenario.$ro_i" 2>&1 &
@@ -1510,6 +1525,7 @@ for r in json.load(open(sys.argv[1]))["rel"].values():
 
     ro_old_again() { [ "$(rf_rc after 9)" != 0 ] && ro_released after 10 "$(ro_sha newer)" && ro_refused old-again 9; }
     ro_same_moment_ok() { [ "$(rf_rel same-moment v1.0-ci10)" = public ] && ro_refused same-moment 9; }
+    ro_side_stops() { [ "$(rf_rc side-branch 10)" = 0 ] && ro_refused side-branch 9; }
     ro_behind() { [ "$(rf_rel feed-behind v1.0-ci10)" = public ] && [ "$(cat "$RF/feed-again/rc.10")" != 0 ] && ro_refused feed-behind 9; }
     # a line of the job itself that is none of those it writes today on its way to the draft or for another stop
     ro_says_why() {
@@ -1534,6 +1550,8 @@ for r in json.load(open(sys.argv[1]))["rel"].values():
     ro_row "$RO_ROWS: both commits were made in the same second: stops too" same-moment 9 ro_same_moment_ok
     ro_row "$RO_ROWS: the newer release is public, its update.json never reached main: stops too" feed-behind 9 ro_behind
     ro_row "$RO_ROWS: a new run on a commit from before the last release: stops too" earlier 12 ro_refused earlier 12
+    ro_row "$RO_ROWS: work of a side branch that was merged after the last release: stops too" side-branch 9 ro_side_stops
+    ro_row "$RO_ROWS: the merge of that side branch, which has the released work too: released" side-merged 11 ro_released side-merged 11 "$(ro_sha side-merged)"
     ro_row "$RO_ROWS: the next run on top of the update.json commit of a release: released" next-run 11 ro_next
     ro_row "$RO_ROWS: one more run on the very commit of the last release: released" same-commit 11 ro_same_commit
     ro_row "$RO_ROWS: one more run on the commit of a release whose update.json never reached main: released, above its versionCode" feed-again 11 ro_feed_again
@@ -1549,6 +1567,10 @@ for r in json.load(open(sys.argv[1]))["rel"].values():
     # the draft of the run that was ended is 101, that of the next one 102
     ro_left_ok() { [ "$(rf_rc left 9)" = 137 ] && [ "$(rf_rel left)" = draft ]; }
     ro_named_next() { ro_left_ok && [ "$(rf_rc left-next 10)" = 0 ] && ro_names left-next 10 9 101; }
+    ro_named_version() {
+      [ "$(rf_rc next-version 9)" = 137 ] && [ "$(rf_rc next-version 10)" = 0 ] && [ "$(rf_rel next-version v1.1-ci10)" = public ] \
+        && [ "$(rf_rel next-version)" = draft ] && ro_names next-version 10 9 101
+    }
     ro_named_two() { ro_left_ok && [ "$(rf_rc left-two 10)" = 137 ] && [ "$(rf_rc left-two 11)" = 0 ] && ro_names left-two 11 9 101 && ro_names left-two 11 10 102; }
     ro_named_ahead() { ro_ahead_ok && ro_names draft-ahead 9 10 101; }
     ro_kept() { ro_left_ok && ro_released left-next 10 "$RO_X" && ro_released left-two 11 "$RO_X" && [ "$(rf_rel left-next)" = draft ] && [ "$(rf_rel left-two)" = draft ] && [ "$(rf_rel left-two v1.0-ci10)" = draft ]; }
@@ -1556,6 +1578,7 @@ for r in json.load(open(sys.argv[1]))["rel"].values():
     ro_hand_kept() { ro_released by-hand 9 "$RO_X" && [ "$(rf_rel by-hand v2.0)" = draft ] && [ "$(rf_rel by-hand v3.0)" = draft ] && [ "$(ro_vc by-hand)" = 21 ]; }
 
     ro_row "$RD_ROWS: the job was killed during the upload: the next run names the draft in its log" left-next 10 ro_named_next
+    ro_row "$RD_ROWS: the next run has the next version: names the draft too" next-version 10 ro_named_version
     ro_row "$RD_ROWS: two jobs were killed: the next run names both drafts" left-two 11 ro_named_two
     ro_row "$RD_ROWS: the draft is of a newer commit than the next run: named in its log" draft-ahead 9 ro_named_ahead
     ro_row "$RD_ROWS: the next run is released, the drafts stay" left-next 10 ro_kept

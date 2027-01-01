@@ -478,6 +478,27 @@ row_sync_in_an_app_shell_that_may_not_leave_its_view_gives_the_reason() {
 }
 test_sync_in_an_app_shell_that_may_not_leave_its_view_gives_the_reason() { av_row row_sync_in_an_app_shell_that_may_not_leave_its_view_gives_the_reason; }
 
+# Nor are the errors of an earlier sync shown when the log takes no line.
+row_action_button_script_in_an_app_shell_shows_no_old_errors_without_room_in_the_log() {
+  av_device 33
+  sr_has_limit || return 0
+  "$TUC_REAL_CP" "$TUC_REPO/action.sh" "$TUC_MOD/"
+  av_boot
+  {
+    echo '=== 2026-01-01 10:00:00 Manual sync ==='
+    echo '[ERROR] 2026-01-01 10:00:01 a reason of long ago'
+    echo '[ERROR] 2026-01-01 10:00:01 Live sync failed (rc=1)'
+  } >"$TUC_LOG"
+  "$TUC_REAL_CP" "$TUC_LOG" "$TUC_ROOT/log.before"
+  : >"$TUC_ROOT/refused"
+  av_view app
+  lr_no_byte run_mod action.sh >"$TUC_ROOT/action.out"
+  cmp -s "$TUC_LOG" "$TUC_ROOT/log.before" || fail "precondition: the log took a line"
+  assert_grep "^Sync failed" "$TUC_ROOT/action.out" "result"
+  assert_no_grep "of long ago" "$TUC_ROOT/action.out" "old reason"
+}
+test_action_button_script_in_an_app_shell_shows_no_old_errors_without_room_in_the_log() { av_row row_action_button_script_in_an_app_shell_shows_no_old_errors_without_room_in_the_log; }
+
 # -- the status --
 
 row_status_in_a_shell_without_the_overlay_shows_what_the_apps_see() {

@@ -203,6 +203,27 @@ test_action_on_a_read_only_disk_says_so() {
   sr_writable
 }
 
+# The lock of a sync that died cannot even be cleared there: it stays, and
+# nobody has it.
+test_action_on_a_read_only_disk_with_a_dead_lock_says_so() {
+  sr_phone 34 1
+  sr_has_limit || return 0
+  # For root, whom no file mode stops.
+  cat >>"$TUC_ROOT/hooks.sh" <<'H'
+mv() {
+  case "$1" in "$LOCK_DIR"/*) echo "mv: $1: Read-only file system" >&2; return 1 ;; esac
+  command mv "$@"
+}
+H
+  sr_dead
+  sr_read_only
+  sr_press
+  sr_writable
+  assert_eq "$(cat "$TUC_DATA/locks/sync.lock/pid")" "$sr_gone" "precondition: the dead lock is still there"
+  assert_eq "$SR_RC" 1 "exit status"
+  sr_blames_disk "$SR_SAID" "dead lock"
+}
+
 test_log_of_a_sync_on_a_full_disk_says_so() {
   sr_phone 33 1
   sr_nofolder
@@ -468,6 +489,20 @@ P
   rt_at_most "$(rt_syncs | tr ' ' '\n' | sed -n '/./h; ${x;p;}')" $((RT_FIRST + 3 * RT_CHECK + 25)) "second of the good one"
 }
 test_change_on_a_full_disk_is_synced_once_there_is_space() { rt_both sr_still_owed; }
+
+# It is a real change, as one skipped for a held lock: when its turn comes it
+# mounts the overlay that is missing.
+sr_still_mounts() {
+  rt_new "$1"
+  sr_watch $((RT_FIRST + 4 * RT_CHECK)) <<P
+2 overlay_gone
+5 nofolder; put other-ca.pem $OTHER_HASH.0
+$((RT_FIRST + 25)) [ -e "$RT_STORE/$OTHER_HASH.0" ] || : >"$TUC_ROOT/owed"; space
+P
+  assert_file "$TUC_ROOT/owed" "precondition: not synced without space"
+  assert_file "$RT_STORE/$OTHER_HASH.0" "new certificate in the store"
+}
+test_change_on_a_full_disk_still_mounts_once_there_is_space() { rt_both sr_still_mounts; }
 
 # -- the guard comes first --
 

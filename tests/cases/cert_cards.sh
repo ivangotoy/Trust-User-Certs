@@ -144,6 +144,24 @@ opened(() => {
 J
 }
 
+# The same in both folders: the word for the other folder, or for its own, in
+# the name is not the source of the file.
+test_source_on_the_card_of_a_file_name_that_holds_such_a_word() {
+  cards_node || return 0
+  cards_dev
+  cards_page "sources in names" <<'J'
+const NAMES = ['a|custom|1', CA_NAME + '|custom|1|QUFB', '+more|custom|7', 'my|custom|ca.pem', 'my|user|ca.pem'];
+before(() => { NAMES.forEach((n) => { put(USER, n, OTHER); put(CUSTOM, n + '.c', OTHER); }); });
+opened(() => {
+  p.is('files on the cards', files(), [...NAMES, ...NAMES.map((n) => n + '.c')].sort().join('\n'));
+  NAMES.forEach((n) => [[n, 'user'], [n + '.c', 'custom']].forEach(([f, source]) => {
+    const c = card(f);
+    p.is(source + ' file ' + f, [c.title, c.source, c.tags, c.advice].join(', '), 'Other Root, ' + source + ', not in store, ' + OTHER_NAME);
+  }));
+});
+J
+}
+
 test_file_name_with_a_pipe_cannot_pass_for_the_line_of_the_rest() {
   cards_node || return 0
   cards_dev
@@ -244,6 +262,48 @@ opened(() => {
   p.is('issued by another', card('below.pem').issuer, 'Company Root CA');
   p.is('title of the root', card('root.pem').title, 'Company Root CA');
   p.is('issued by itself: no such line', card('root.pem').issuer, '');
+});
+J
+}
+
+test_card_shows_the_fields_beside_the_common_name_too() {
+  cards_node || return 0
+  cards_dev
+  cards_page "fields beside the CN" <<'J'
+const WITH = 'O=Org+CN=Company Root CA', NO_CN = 'OU=IT+O=Company Ltd', ISSUER = 'OU=IT+O=Issuing Company';
+before(() => {
+  put(CUSTOM, 'with.pem', cert(WITH));
+  put(CUSTOM, 'without.pem', cert(NO_CN));
+  put(CUSTOM, 'below.pem', cert('CN=Below', { issuer: ISSUER }));
+});
+opened(() => {
+  p.is(WITH + ': title', card('with.pem').title, 'Company Root CA');
+  p.is(WITH + ': organisation', (card('with.pem').lines || []).includes('Org'), true);
+  p.is(NO_CN + ': title', card('without.pem').title, 'Company Ltd');
+  p.is(ISSUER + ': issuer', card('below.pem').issuer, 'Issuing Company');
+});
+J
+}
+
+# From 128 bytes on the length of a part takes one more byte, from 256 on two.
+test_card_reads_a_long_part_of_the_subject_as_a_short_one() {
+  cards_node || return 0
+  cards_dev
+  cards_page "long parts" <<'J'
+const LONG = 'Главен сертификат на дружеството за проверка на връзките в мрежата';
+const TERMS = 'Terms of use at https://example.com/ca - for authorized use only. '.repeat(5).trim();
+const NAMES = {
+  ['CN=' + LONG]: LONG,
+  ['CN=Short, OU=' + TERMS]: 'Short',
+  ['OU=' + TERMS + ', CN=Short']: 'Short',
+  ['OU=IT+CN=' + LONG]: LONG,
+  ['CN=Company Root CA+OU=' + TERMS]: 'Company Root CA',
+  ['OU=' + TERMS + '+CN=' + TERMS + ' CA']: TERMS + ' CA',
+};
+before(() => { Object.keys(NAMES).forEach((s) => put(CUSTOM, hash(s) + '.0', cert(s))); });
+opened(() => {
+  p.is('cards', all().length, Object.keys(NAMES).length);
+  for (const s in NAMES) p.is(s.slice(0, 40) + ': title', card(hash(s) + '.0').title, NAMES[s]);
 });
 J
 }

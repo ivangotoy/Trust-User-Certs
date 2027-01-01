@@ -256,6 +256,22 @@ test_certificate_behind_an_excluded_one_is_found_without_the_stock_copy() {
   done
 }
 
+# The live store then still has the certificate a new rule takes out: what is
+# there under its name is no stock certificate that comes back.
+test_certificate_behind_a_new_rule_is_found_without_the_stock_copy() {
+  for sdk in 33 34; do
+    rg_dev "$sdk"
+    rg_user 0 former
+    rg_user 1 self
+    parts_inject
+    rg_finds "SDK $sdk, no rule" former self
+    rm -rf "${TUC_DATA:?}/base_certs"
+    rg_rule
+    parts_sync
+    rg_finds "SDK $sdk, rule" self
+  done
+}
+
 test_certificate_behind_an_excluded_one_is_found_without_a_tool() {
   for t in AWK MD5SUM BASE64; do
     rg_dev 33 "$RG_RULE"
@@ -264,6 +280,21 @@ test_certificate_behind_an_excluded_one_is_found_without_a_tool() {
     rg_user 1 self
     parts_inject "no $t: inject"
     rg_finds "no $t" self
+  done
+}
+
+# Android 7.0 does not step over an empty file: its lookup crashes there, also
+# in an app that would have found the next one in the user folder.
+test_android_7_0_meets_no_empty_file_in_the_place_of_an_excluded_one() {
+  rg_dev 24 "$RG_RULE"
+  rg_user 0 former
+  rg_user 1 self
+  parts_inject
+  rg_holds "rule" self
+  i=0
+  while [ -e "$STORE/$RG_HASH.$i" ]; do
+    [ -s "$STORE/$RG_HASH.$i" ] || fail "the lookup crashes at the empty file $RG_HASH.$i"
+    i=$((i + 1))
   done
 }
 
