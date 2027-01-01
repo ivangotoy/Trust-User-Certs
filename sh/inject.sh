@@ -218,6 +218,36 @@ cert_same() {
   return "$_cs_rc"
 }
 
+# cert_tell <file> <name> - notes in CERT_TOLD (emptied by the caller) that this
+# certificate is told to take the name. rc 1 if another one was told it before.
+cert_tell() {
+  _ct_id=$(cert_b64 "$1") || _ct_id=$1
+  case "$CERT_TOLD" in
+    *" $2=$_ct_id "*) _ct_rc=0 ;;
+    *" $2="*) _ct_rc=1 ;;
+    *) CERT_TOLD="$CERT_TOLD $2=$_ct_id " _ct_rc=0 ;;
+  esac
+  unset _ct_id
+  return "$_ct_rc"
+}
+
+# cert_new_name <file> <hash> <store> - sets CERT_NAME to the name a file of
+# another name needs: <hash>.<n> with the first number that no other
+# certificate has or was told. The folders too: one a rule keeps out, or that
+# waits for its sync, is not in the store.
+cert_new_name() {
+  _nn_i=0
+  while :; do
+    CERT_NAME="$2.$_nn_i"
+    _nn_i=$((_nn_i + 1))
+    for _nn_f in "$3" "$CUSTOM_CERT_DIR" "$USER_CERT_DIR"; do
+      [ -s "$_nn_f/$CERT_NAME" ] && ! cert_same "$1" "$_nn_f/$CERT_NAME" && continue 2
+    done
+    cert_tell "$1" "$CERT_NAME" && break
+  done
+  unset _nn_i _nn_f
+}
+
 # ── Exclusion rules (AdGuard & friends) ───────────────────────────────────────
 # Hash rules match <hash>.* in the stage. Subject rules are matched only against
 # certificates that came from the user/custom stores - scanning all ~150 system
@@ -395,6 +425,7 @@ copy_custom_certs() {
   _cc_dst="$1"
   [ -d "$CUSTOM_CERT_DIR" ] || return 0
   dir_has_files "$CUSTOM_CERT_DIR" || return 0
+  CERT_TOLD=""
 
   for _cc_f in "$CUSTOM_CERT_DIR"/*; do
     [ -f "$_cc_f" ] || continue
@@ -409,7 +440,8 @@ copy_custom_certs() {
       _cc_hash=$(cert_name_hash "$_cc_f")
       _cc_rc=$?
       if [ -n "$_cc_hash" ]; then
-        log_warn "Custom cert '$_cc_base' has the wrong file name - Android ignores it, rename it to $_cc_hash.0"
+        cert_new_name "$_cc_f" "$_cc_hash" "$_cc_dst"
+        log_warn "Custom cert '$_cc_base' has the wrong file name - Android ignores it, rename it to $CERT_NAME"
       elif [ "$_cc_rc" != 2 ]; then
         log_warn "Custom cert '$_cc_base' is not named <subject_hash_old>.0 - Android ignores it"
       fi
@@ -434,7 +466,11 @@ copy_custom_certs() {
   for _cc_f in "$CUSTOM_CERT_DIR"/*; do
     [ -f "$_cc_f" ] && _cc_hash=$(cert_gap "$_cc_f" "$_cc_dst") && cert_name_ok "$_cc_f" && ! key_only "$_cc_f" || continue
     _cc_base="${_cc_f##*/}"
-    log_warn "Custom cert '$_cc_base' has a number Android never reaches - rename it to ${_cc_base%.*}.$_cc_hash"
+    if cert_tell "$_cc_f" "${_cc_base%.*}.$_cc_hash"; then
+      log_warn "Custom cert '$_cc_base' has a number Android never reaches - rename it to ${_cc_base%.*}.$_cc_hash"
+    else
+      log_warn "Custom cert '$_cc_base' has a number Android never reaches while one before it is missing"
+    fi
   done
 
   log_debug "Custom certs staged from $CUSTOM_CERT_DIR"

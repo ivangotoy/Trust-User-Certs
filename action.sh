@@ -178,22 +178,43 @@ else
       . "$MODDIR/sh/inject.sh"
       store=$(trust_store_dir)
       echo "Wrong file name (Android ignores these files):"
+      CERT_TOLD=""
+      set --
       for f in "$CUSTOM_CERT_DIR"/* "$USER_CERT_DIR"/*; do
         [ -f "$f" ] && ! user_mark "$f" && cert_in "$f" "$store" || continue
         cert_is_excluded "$f" "$store" && continue
-        gap=""
         cert_name_ok "$f"
         ok=$?
         [ "$ok" = 2 ] && continue # listed below
-        if [ "$ok" = 0 ]; then gap=$(cert_gap "$f" "$store") || continue; fi
+        if [ "$ok" = 0 ]; then
+          cert_gap "$f" "$store" >/dev/null && set -- "$@" "$f"
+          continue
+        fi
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
         h=$(cert_name_hash "$f")
         if [ -z "$h" ]; then
           printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): is not named <subject_hash_old>.0"
-        elif [ "$src" = custom ]; then
-          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): rename it to $h.${gap:-0}"
+          continue
+        fi
+        cert_new_name "$f" "$h" "$store"
+        if [ "$src" = custom ]; then
+          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): rename it to $CERT_NAME"
         else
-          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): Android looks it up as $h.${gap:-0}"
+          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): Android looks it up as $CERT_NAME"
+        fi
+      done
+      # Last those where only the number is wrong: a file above can fill the
+      # gap. The name has the hash, so this needs no tool to compute it.
+      for f in "$@"; do
+        if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
+        h=${f##*/}
+        h=${h%.*}.$(cert_gap "$f" "$store")
+        if ! cert_tell "$f" "$h"; then
+          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): Android finds it once no number before it is missing"
+        elif [ "$src" = custom ]; then
+          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): rename it to $h"
+        else
+          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): Android looks it up as $h"
         fi
       done
     )

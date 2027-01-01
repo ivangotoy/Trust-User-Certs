@@ -1338,6 +1338,40 @@ function certNameOk(name, hash) {
   return !!m && m[1] === hash;
 }
 
+// The name each wrongly named file needs (action.sh and cert_new_name in
+// sh/inject.sh say the same), by its place in lines; '' for a wrong number
+// whose gap another file is told to fill. stored: the files of the store.
+function certNewNames(lines, stored) {
+  var has = {}, told = {}, names = [], bad = [];
+  lines.forEach(function (line, i) {
+    var p = line.split('|');
+    if (p.length < 4) return;
+    var b64 = p.pop(), state = p.pop(), user = p.pop() === 'user', name = p.join('|'), id = b64, hash = '';
+    try { hash = derParseCert(b64).hash; id = certBytes(b64).d.join(); } catch (e) {}
+    if (id) (has['/' + name] = has['/' + name] || []).push(id);
+    var gap = certNameOk(name, hash) ? state.slice(1) : '';
+    if (!hash || (certNameOk(name, hash) && !gap)) return;
+    bad.push({ i: i, hash: hash, id: id, gap: gap, turn: state === 'x' ? 4 : (gap ? 2 : 0) + (user ? 1 : 0) });
+  });
+  // One without a line: of the system, or not listed.
+  stored.forEach(function (f) {
+    f = f.slice(f.lastIndexOf('/'));
+    has[f] = has[f] || ['?'];
+  });
+  [0, 1, 2, 3, 4].forEach(function (turn) {
+    bad.forEach(function (b) {
+      if (b.turn !== turn) return;
+      var n = b.gap || 0, f = '/' + b.hash + '.';
+      var other = function (id) { return id !== b.id; };
+      while (!b.gap && ((has[f + n] || []).some(other) || other(told[f + n] || b.id))) n++;
+      if (other(told[f + n] || b.id)) { names[b.i] = ''; return; }
+      told[f + n] = b.id;
+      names[b.i] = b.hash + '.' + n;
+    });
+  });
+  return names;
+}
+
 // ── Certificates ─────────────────────────────────────────────────────────────
 // _certsId: the CERTS_ID the cards were read at, null = read them again.
 // _certsKey: what the cards show; the same text is not drawn twice.
@@ -1360,7 +1394,10 @@ async function refreshCerts(quiet) {
   try {
     // Without certificates --certs prints nothing, so an error shows in its
     // status only. The cards of a list that was cut short are still shown.
-    raw = await svc('--certs && echo rc=0', 60000);
+    // And the files of the store that are not empty: a system certificate can
+    // have the name a file needs. Only the lines of --certs hold a "|".
+    raw = await svc('--certs && echo rc=0' + (STATUS.STORE_DIR
+      ? "; grep -l '^' " + STATUS.STORE_DIR + "/* 2>/dev/null | tr '|' '?'" : ''), 60000);
     if (!/^rc=0$|\|.*\|.*\|/m.test(raw)) throw new Error('no list');
   } catch (e) {
     if (run !== _certsRun) return;
@@ -1382,8 +1419,9 @@ async function refreshCerts(quiet) {
   }
 
   var cards = [];
+  var newNames = certNewNames(lines, raw.split('\n').filter(function (l) { return l[0] === '/' && l.indexOf('|') < 0; }));
 
-  lines.forEach(function (line) {
+  lines.forEach(function (line, i) {
     var parts = line.split('|');
     if (parts[0] === '+more' && parts.length === 3) {
       cards.push(
@@ -1440,8 +1478,9 @@ async function refreshCerts(quiet) {
           '<div class="cert-meta">' +
             '<div class="cert-row">file &nbsp;<b>' + esc(name) + '</b> &nbsp;' + esc(cert.fmt) + '</div>' +
             (badName
-              ? '<div class="cert-row cert-expired">Android ignores this name - rename it to &nbsp;<b>' +
-                esc(cert.hash) + '.' + (hashOk && gap ? gap[1] : '0') + '</b></div>'
+              ? '<div class="cert-row cert-expired">Android ignores this name ' + (newNames[i]
+                ? '- rename it to &nbsp;<b>' + esc(newNames[i]) + '</b></div>'
+                : 'while a number before it is missing</div>')
               : '') +
             (cert.issuer && cert.issuer !== cert.cn
               ? '<div class="cert-row">issued by &nbsp;<b>' + esc(cert.issuer) + '</b></div>'
