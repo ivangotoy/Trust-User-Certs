@@ -1039,6 +1039,8 @@ async function doAction(type) {
       out = parseKV(await svc('--sync', 120000));
       if (out.blocked === '1') {
         showToast('Sync skipped - the bootloop guard is active', 'err');
+      } else if (out.busy === '1') {
+        showToast('Sync skipped - another sync is still running', 'err');
       } else if (out.rc === '0' && out.watcher === 'restarted') {
         showToast('Sync complete · watcher restarted', 'ok');
       } else {
