@@ -827,6 +827,21 @@ EOF
     link_step out
     link_step hardlink-desc
     link_step hardlink-upstream-desc
+    # desc_step: only a project that takes a finished zip (prebuilt) names its source itself; what the build
+    # of any other one leaves in that file is not for the release text
+    desc_step() {
+        _b="$BW/desc"; mkdir -p "$_b/.forgejo"
+        cp "$TUC_REPO/.forgejo/module-ci.sh" "$_b/.forgejo/"
+        printf 'build() { echo zip > "$OUT/module.zip"; echo "text of the build" > "$OUT/upstream-desc"; }\n' > "$_b/.forgejo/module-ci.conf"
+        (cd "$_b" && git init -q && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm t) > /dev/null 2>&1
+        _rc=0
+        (cd "$_b" && env PATH="$BW/bin:$PATH" SERVER_URL=https://forge.invalid \
+            REPOSITORY=owner/repo BASE_SHA="$(git rev-parse HEAD)" bash .forgejo/module-ci.sh build "$_b") > "$_b/out.log" 2>&1 || _rc=$?
+        if [ "$_rc" = 0 ] && [ -f "$_b/.ci-out/desc" ] && ! grep -q . "$_b/.ci-out/desc"; then
+            ok "module-ci.sh build step: a source note of the build stays out of the release text"
+        else ko "module-ci.sh build step: a source note of the build stays out of the release text (rc=$_rc): $(cat "$_b/.ci-out/desc" 2>/dev/null)"; fi
+    }
+    desc_step
     # fc_step <env|path|none>: the runner makes the step's file-command files (GITHUB_ENV,
     # GITHUB_PATH, ...) writable by everyone and applies them to the next step, the Release step
     # with the secrets. A build that writes one stops the build; during the build none is writable

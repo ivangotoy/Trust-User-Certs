@@ -271,6 +271,68 @@ module.exports = (page) => {
 J
 }
 
+# What a reader of PEM finds in a store file is the certificate Android reads
+# from it: BoringSSL in Flutter apps steps over all before a BEGIN line.
+test_der_certificate_with_a_certificate_as_text_has_no_other_one_for_a_pem_reader() {
+  for sdk in 33 35; do
+    dp_dev "$sdk"
+    dp_texts U "$TUC_USER"
+    u=$DP_H
+    dp_texts C "$CERTS"
+    parts_inject "SDK $sdk: inject"
+    for h in "$u" "$DP_H"; do
+      i=0
+      for k in $DP_KINDS $DP_ODD; do
+        if grep -q -- '-----BEGIN' "$STORE/$h.$i" 2>/dev/null; then
+          dp_holds "$STORE/$h.$i" "$DP/$h.$i" && [ "$(head -c 1 "$STORE/$h.$i" | tr '\000' .)" = - ] ||
+            fail "SDK $sdk: $h, $k: a reader of PEM finds the text in the certificate"
+        fi
+        i=$((i + 1))
+      done
+    done
+  done
+}
+
+# dp_key_in <file> - the made-up key is in it, as it is or inside a PEM form.
+dp_key_in() {
+  { cat "$1"; grep -v -- '-----' "$1" 2>/dev/null | tr -d '\r' | base64 -d 2>/dev/null; } |
+    grep -q -e "$PARTS_KEY" -e "$PARTS_K1" -e 'made-up key'
+}
+
+# A key as text or in DER (version, then its bytes), a certificate between or not.
+test_key_behind_a_der_certificate_stays_out_of_the_store() {
+  for sdk in 33 35; do
+    dp_dev "$sdk"
+    i=0
+    for k in text certificate-and-text der line-end-and-der; do
+      for row in "$TUC_USER U" "$CERTS C"; do
+        h=$(dp_hash "${row##* }")
+        dp_cert "${row##* }" $((i + 17)) "$DP/nothing" >"$DP/$h.$i"
+        {
+          cat "$DP/$h.$i"
+          case "$k" in
+            certificate*) echo; parts_fix other; parts_block "$PARTS_KEY" ;;
+            text) parts_block "$PARTS_KEY" ;;
+            *) [ "$k" = der ] || echo; dp_bytes 48 16 2 1 0 4 11; printf 'made-up key' ;;
+          esac
+        } >"${row% *}/$h.$i"
+      done
+      i=$((i + 1))
+    done
+    parts_inject "SDK $sdk: inject"
+    tc_look
+    for f in "$STORE"/*; do
+      ! dp_key_in "$f" || fail "SDK $sdk: the key is in ${f##*/} of the store"
+    done
+    # Stored without the key or left out: the module says what is true.
+    for f in "$DP"/*.[0-3]; do
+      if dp_holds "$STORE/${f##*/}" "$f"; then t=1; else t=0; fi
+      if [ -f "$TUC_USER/${f##*/}" ]; then s=user; else s=custom; fi
+      tc_is "$t" "${f##*/}" "$s" "SDK $sdk"
+    done
+  done
+}
+
 # -- PEM -----------------------------------------------------------------------
 
 # dp_zero <n> - a text that begins with a "0". The bytes 177 and 205 (octal) are

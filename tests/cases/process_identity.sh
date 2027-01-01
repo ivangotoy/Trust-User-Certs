@@ -257,6 +257,42 @@ test_ended_process_named_zygote_is_no_failure() {
 
 test_process_gone_before_the_look_is_no_failure() { pi_short_inject zygote64 collected; }
 
+# An app from before the overlay (pid 5000) has a process named zygote in its
+# namespace. "ends": that one ends when its namespace is entered, and the next
+# one starts. "stays": it lives, and nobody gets into that namespace.
+test_process_that_ends_before_the_bind_does_not_stand_for_its_namespace() {
+  for row in "ends 0" "stays 1"; do
+    blocked_boot_34
+    fake_proc 7001 5000 zygote zygote 5000
+    echo 7001 >"$TUC_ROOT/short"
+    echo "PI_HOW=${row% *}" >"$TUC_ROOT/hooks.sh"
+    cat >>"$TUC_ROOT/hooks.sh" <<'H'
+CMD_NSENTER=pi_enter
+pi_enter() {
+  pi_n=$(cat "$R/short")
+  case "$PI_HOW $1" in
+    "stays "*/5000/* | "stays "*/7001/*) return 1 ;;
+    "ends "*/"$pi_n"/*)
+      echo $((pi_n + 1)) >"$R/short"
+      mv "$PROC_DIR/$pi_n" "$PROC_DIR/$((pi_n + 1))"
+      ;;
+  esac
+  [ -L "${1#--mount=}" ] || return 1
+  nsenter "$@"
+}
+H
+    assert_eq "$(pi_line --force-inject)" "rc=${row#* } " "${row% *}: force inject"
+    if [ "${row% *}" = ends ]; then
+      [ "$(cat "$TUC_ROOT/short")" -gt 7001 ] || fail "precondition: one ended"
+      assert_eq "$(grep -c " $TUC_APEX " "$TUC_ROOT/proc/5000/mountinfo")" 1 "mounts in the app's namespace"
+      assert_no_grep "could not get the new set" "$TUC_LOG" "the log"
+      assert_no_file "$TUC_DATA/blocked" "the guard"
+    else
+      assert_grep "no overlay in zygote pid 7001\$" "$TUC_LOG" "stays: the log"
+    fi
+  done
+}
+
 # A real one that nobody collects: the kernel keeps every name in its folder,
 # the link of its namespace too.
 test_ended_process_that_keeps_its_links_is_no_failure() {

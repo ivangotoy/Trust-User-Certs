@@ -203,7 +203,8 @@ if [ "$MODE" = build ]; then
             || die "$OUT/$f is not a regular file with a single link"
     done
     [ -f "$OUT/module.zip" ] || die "build left no $OUT/module.zip"
-    [ -f "$OUT/upstream-desc" ] && DESC="$(head -n1 "$OUT/upstream-desc")"
+    # only prebuilt() names the source itself: from any other build it is a text of the code that ran there
+    declare -F prebuilt >/dev/null && [ -f "$OUT/upstream-desc" ] && DESC="$(head -n1 "$OUT/upstream-desc")"
     printf '%s\n' "$DESC" > "$OUT/desc"
     log "build done"
     exit 0

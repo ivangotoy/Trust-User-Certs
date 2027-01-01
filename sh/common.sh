@@ -142,19 +142,27 @@ CMD_MD5SUM=$(resolve_cmd md5sum)
 
 # is_der <file> - begins as a DER certificate (30 80 to 30 84): for Android it is
 # that one, whatever text is in it. Without od nothing is known to be DER.
+# DER_LEN: how long it is by its header, 16 MB if that says nothing (30 80) or more.
 is_der() {
   [ -n "$CMD_OD" ] || return 1
-  case "$($CMD_OD -An -tx1 -N2 "$1" 2>/dev/null)" in
-    *'30 8'[0-4]*) return 0 ;;
+  # shellcheck disable=SC2046 # one word per byte
+  set -- $($CMD_OD -An -tx1 -N6 "$1" 2>/dev/null)
+  case "$1$2$3" in
+    3081*) DER_LEN=$((0x0$3 + 3)) ;;
+    3082*) DER_LEN=$((0x0$3$4 + 4)) ;;
+    3083*) DER_LEN=$((0x0$3$4$5 + 5)) ;;
+    308400) DER_LEN=$((0x0$4$5$6 + 6)) ;;
+    3080* | 3084*) DER_LEN=16777216 ;;
+    *) return 1 ;;
   esac
-  return 1
 }
 
 # is_pem <file> - has a BEGIN line and is not DER with such a text in a field.
-# Most PEM files begin with that line: they cost no more than the grep.
+# Most PEM files begin with that line: they cost no more than the grep. Some
+# greps show no line of a binary file, so its status tells.
 is_pem() {
-  case "$(grep -n -- '-----BEGIN' "$1" 2>/dev/null)" in
-    '') return 1 ;;
+  _ip_l=$(grep -n -- '-----BEGIN' "$1" 2>/dev/null) || return 1
+  case "$_ip_l" in
     1:-*) return 0 ;;
   esac
   ! is_der "$1"
