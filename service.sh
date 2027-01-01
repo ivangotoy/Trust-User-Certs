@@ -841,7 +841,10 @@ cmd_log() {
 }
 
 cmd_clear_log() {
-  printf '' >"$LOG_FILE" 2>/dev/null
+  printf '' >"$LOG_FILE" 2>/dev/null || {
+    echo "rc=1"
+    return 1
+  }
   log_info "Log cleared"
   echo "rc=0"
 }

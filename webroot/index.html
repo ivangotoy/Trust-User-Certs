@@ -1135,7 +1135,8 @@ function renderLogs() {
     return true;
   });
 
-  if (!filtered.length) {
+  // Separators and empty lines pass every filter, but are no entries.
+  if (!filtered.some(function (l) { return l.trim() && l.trim().indexOf('===') !== 0; })) {
     body.innerHTML = '<span class="log-empty">no entries match the current filters</span>';
     return;
   }
@@ -1157,7 +1158,7 @@ function renderLogs() {
 async function clearLog() {
   if (!confirm('Clear the log file? This cannot be undone.')) return;
   try {
-    await svc('--clear-log', 20000);
+    if (parseKV(await svc('--clear-log', 20000)).rc !== '0') throw new Error('not cleared');
     rawLines = [];
     renderLogs();
     renderLogSize(0);
@@ -1282,14 +1283,15 @@ function derParseCert(b64) {
     return fields;
   }
 
+  // The day and, right behind it, the time: 2026-01-31235959Z
   function parseTime(val) {
     var s = new TextDecoder().decode(val);
     if (s.length === 13) {
       var yy = parseInt(s.slice(0, 2), 10);
       var year = yy < 50 ? 2000 + yy : 1900 + yy;
-      return year + '-' + s.slice(2, 4) + '-' + s.slice(4, 6);
+      return year + '-' + s.slice(2, 4) + '-' + s.slice(4);
     }
-    return s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8);
+    return s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6);
   }
 
   var all = derParseLen(d, 1);
@@ -1322,8 +1324,9 @@ function derParseCert(b64) {
     o: subject.O || '',
     issuer: issuer.CN || issuer.O || issuer.OU || '',
     serial: serial,
-    notBefore: notBefore,
-    notAfter: notAfter,
+    notBefore: notBefore.slice(0, 10),
+    notAfter: notAfter.slice(0, 10),
+    ends: notAfter,
     hash: hash,
     fmt: cb.fmt
   };
@@ -1338,7 +1341,11 @@ function certNameOk(name, hash) {
 // ── Certificates ─────────────────────────────────────────────────────────────
 // _certsId: the CERTS_ID the cards were read at, null = read them again.
 // _certsKey: what the cards show; the same text is not drawn twice.
-var _certsId = null, _certsKey = null, _certsRun = 0;
+// _certsEnd: when the next of them ends, which changes its card too.
+var _certsId = null, _certsKey = null, _certsRun = 0, _certsEnd = '';
+
+// The time as parseTime writes it, without the Z: 2026-01-31235959
+function utcNow() { return new Date().toISOString().replace(/T|:|\..*/g, ''); }
 
 // quiet: by itself, without "loading…"; if it fails, the cards stay.
 async function refreshCerts(quiet) {
@@ -1351,7 +1358,10 @@ async function refreshCerts(quiet) {
   }
   var raw;
   try {
-    raw = await svc('--certs', 60000);
+    // Without certificates --certs prints nothing, so an error shows in its
+    // status only. The cards of a list that was cut short are still shown.
+    raw = await svc('--certs && echo rc=0', 60000);
+    if (!/^rc=0$|\|.*\|.*\|/m.test(raw)) throw new Error('no list');
   } catch (e) {
     if (run !== _certsRun) return;
     _certsId = null;
@@ -1360,10 +1370,10 @@ async function refreshCerts(quiet) {
   }
   if (run !== _certsRun) return; // a newer read is on its way
   _certsId = id;
-  var today = new Date().toISOString().slice(0, 10);
-  var key = today + '\n' + (raw || '');
-  if (key === _certsKey) return;
-  _certsKey = key;
+  var now = utcNow();
+  if (raw === _certsKey && now <= _certsEnd) return;
+  _certsKey = raw;
+  _certsEnd = '9999-99';
 
   var lines = (raw || '').split('\n').filter(function (l) { return l.indexOf('|') >= 0; });
   if (!lines.length) {
@@ -1402,7 +1412,8 @@ async function refreshCerts(quiet) {
       return;
     }
 
-    var expired = cert.notAfter < today;
+    var expired = cert.ends < now;
+    if (!expired && cert.ends < _certsEnd) _certsEnd = cert.ends;
     // In the store under a name Android never looks up: not really trusted.
     var hashOk = certNameOk(name, cert.hash);
     var badName = !hashOk || !!gap;
@@ -1472,7 +1483,7 @@ async function liveRefresh() {
   _live = true;
   try {
     await refreshStatus();
-    if (!STATUS.CERTS_ID || STATUS.CERTS_ID !== _certsId) await refreshCerts(true);
+    if (!STATUS.CERTS_ID || STATUS.CERTS_ID !== _certsId || utcNow() > _certsEnd) await refreshCerts(true);
   } finally {
     _live = false;
   }
