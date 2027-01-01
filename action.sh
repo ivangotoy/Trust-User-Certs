@@ -7,7 +7,7 @@
 # every one that is not in the trust store or that an exclusion rule keeps
 # out). It never runs Force Inject, so
 # it cannot lift the bootloop guard. A failed sync also prints the first
-# errors it logged, or that another sync was running.
+# errors it logged, or that another sync was running or the log takes no line.
 # Exit code: the sync's.
 
 MODDIR="${0%/*}"
@@ -47,13 +47,14 @@ IFS=$NL
 
 # The sync first, so the status below is the state this press left.
 echo "Syncing..."
-sy_rc="" sy_blocked=0 sy_busy=0 sy_watcher=""
+sy_rc="" sy_blocked=0 sy_busy=0 sy_nolog=0 sy_watcher=""
 for l in $(sh "$SVC" --sync 2>/dev/null); do
   k=${l%%=*} v=${l#*=}
   case "$k" in
     rc) sy_rc=$v ;;
     blocked) sy_blocked=$v ;;
     busy) sy_busy=$v ;;
+    nolog) sy_nolog=$v ;;
     watcher) sy_watcher=$v ;;
   esac
 done
@@ -75,6 +76,10 @@ elif [ "$sy_busy" = 1 ]; then
     . "$MODDIR/sh/common.sh"
     printf '%s\n' "See $LOG_FILE"
   )
+elif [ "$sy_nolog" = 1 ]; then
+  # What the log has is about an earlier sync.
+  echo "Sync failed"
+  echo "  The log cannot be written (is /data full or read-only?)"
 else
   echo "Sync failed"
   # The first errors this sync logged, without the timestamp: plain Magisk

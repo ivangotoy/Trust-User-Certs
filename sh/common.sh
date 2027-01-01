@@ -744,11 +744,11 @@ _log() {
 # LOG_SEP_DUE - the title of a manual sync at log level 0 (do_live_sync). Its
 # section line is written right before the first error of that sync, and not at
 # all without one: action.sh finds the errors of a failed sync by that line.
+# One that could not be written is due at every level, until it is in the log.
 LOG_SEP_DUE=""
 log_error() {
   if [ -n "$LOG_SEP_DUE" ]; then
-    _log_sep "$LOG_SEP_DUE"
-    LOG_SEP_DUE=""
+    _log_sep "$LOG_SEP_DUE" && LOG_SEP_DUE=""
   fi
   _log ERROR "$*"
   return 0
@@ -757,9 +757,11 @@ log_warn() { [ "$LOG_LEVEL_VAL" -ge 1 ] && _log WARN "$*"; return 0; }
 log_info() { [ "$LOG_LEVEL_VAL" -ge 1 ] && _log INFO "$*"; return 0; }
 log_debug() { [ "$LOG_LEVEL_VAL" -ge 2 ] && _log DEBUG "$*"; return 0; }
 
+# Its status counts, so it is echo: under mksh printf is a program, and the one
+# of busybox ends with 0 on a full disk too.
 _log_sep() {
   mkdir -p "$LOG_DIR" 2>/dev/null
-  printf '=== %s %s ===\n' "$(_ts)" "$1" >>"$LOG_FILE" 2>/dev/null
+  echo "=== $(_ts) $1 ===" >>"$LOG_FILE" 2>/dev/null
 }
 log_sep() { [ "$LOG_LEVEL_VAL" -ge 1 ] && _log_sep "$*"; return 0; }
 
@@ -868,6 +870,18 @@ lock_is_held() {
   fi
   unset _lh_owner
   return 0
+}
+
+# sync_lock - the sync lock, waited for 20 s. 0 and 2: as lock_acquire, 1: held by
+# another, 3: nobody holds it and it cannot be made. Asked twice, as the other
+# one can give it back right after the last look.
+sync_lock() {
+  for _sl_t in 20 0; do
+    lock_acquire "$SYNC_LOCK" "$_sl_t"
+    _sl_rc=$?
+    [ "$_sl_rc" = 1 ] && ! lock_is_held "$SYNC_LOCK" || return "$_sl_rc"
+  done
+  return 3
 }
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -1024,7 +1038,7 @@ guard_blocked() {
 is_mounted() { grep -q " $1 " /proc/mounts 2>/dev/null; }
 
 # count_files <dir> - regular files that are not empty (an empty one in the
-# stage or the store is Android's mark for a removed certificate).
+# stage or the store is no certificate, it only keeps its number taken).
 count_files() {
   [ -d "$1" ] || {
     printf '0'

@@ -397,7 +397,9 @@ test_answers_while_the_disk_is_full_stay() {
   assert_eq "$(fd_seconds)" 5 "seconds --watch-stop waits"
   assert_eq "$(fd_page_line --config LIVE_SYNC 0)" "rc=1 " "--config LIVE_SYNC 0"
   assert_eq "$(sed -n 's/^LIVE_SYNC=//p' "$TUC_DATA/config")" 1 "config kept"
-  assert_eq "$(fd_page_line --sync)" "busy=1 watcher=failed rc=1 " "--sync"
+  # Nobody holds the lock: not busy. Whether the log took a line is told too.
+  fd_sync=$(fd_page_line --sync)
+  assert_eq "${fd_sync#nolog=1 }" "watcher=failed rc=1 " "--sync"
   assert_eq "$(fd_starts)" 0 "watchers started"
   fd_over
 }

@@ -84,7 +84,7 @@ watcher_term() {
 EV_PID=0
 EV_CUSTOM=""   # inode of the custom folder inotifyd watches, "" without one
 POLL_SLEEP_PID=0
-DLS_BUSY=0     # 1: the last sync was skipped for a held lock (do_live_sync)
+DLS_BUSY=0     # not 0: the last sync did not get the lock (do_live_sync)
 DLS_FAILED=0   # not 0: the last sync that ran failed (do_live_sync)
 WATCH_MISSED=0 # 1: the certificates changed while no watcher ran
 
@@ -256,9 +256,9 @@ ev_loop() {
       ev_start_inotifyd
     fi
 
-    # A sync skipped for a held lock is still owed. It waits for the next
+    # A sync that did not get the lock is still owed. It waits for the next
     # WATCH_TICK, not for the debounce, so a long holder is not asked in a loop.
-    if [ "$_pending" = 1 ] || [ "$DLS_BUSY" = 1 ]; then
+    if [ "$_pending" = 1 ] || [ "$DLS_BUSY" != 0 ]; then
       _pending=0
       # Without an event the reason is already in the log.
       [ "$_nev" = 0 ] || log_info "Change detected ($_nev event(s), first: $_what)"
@@ -321,8 +321,8 @@ poll_loop() {
       log_info "Poll: change detected in the certificate store"
       do_live_sync
       log_rotate
-    elif [ "$DLS_BUSY" = 1 ]; then
-      # The last sync was skipped for a held lock: it is still owed.
+    elif [ "$DLS_BUSY" != 0 ]; then
+      # The last sync did not get the lock: it is still owed.
       _load_log_level
       do_live_sync
       log_rotate
@@ -514,12 +514,14 @@ cmd_force_inject() {
   lock_is_held "$SYNC_LOCK" && log_info "Waiting for the running sync to finish"
   # Serialised with Live Sync: both rebuild the stage, and one run's pass that
   # removes unstaged certs from the store would hit the other's half-built one.
-  lock_acquire "$SYNC_LOCK" 20
+  sync_lock
   _rc=$?
   if [ "$_rc" != 0 ]; then
     if [ "$_rc" = 2 ]; then
       log_error "Force inject failed - cannot write $SYNC_LOCK/pid (is /data full?)"
       write_stats "INJECT_OK=0"
+    elif [ "$_rc" = 3 ]; then
+      log_error "Force inject failed - cannot create $SYNC_LOCK (is /data full or read-only?)"
     else
       log_error "Force inject skipped - a sync is still running"
     fi
@@ -561,6 +563,9 @@ cmd_sync() {
   # Skipped for another sync that held the lock: the Action button says so.
   # Not read from the log, where a concurrent sync's skip line can also stand.
   [ "$DLS_BUSY" = 1 ] && echo "busy=1"
+  # Without its section line the errors in the log are those of an earlier sync.
+  [ "$_rc" = 0 ] || [ -z "$LOG_SEP_DUE" ] || echo "nolog=1"
+  LOG_SEP_DUE=""
 
   # Live Sync is meant to be on but the watcher is gone - most likely it was
   # started from the WebUI and died with the manager app. Bring it back.
@@ -954,6 +959,7 @@ to_init_view() {
   LOG_SEP_DUE="Manual sync"
   _tv_no="This root shell has a mount view of its own and cannot enter that of process 1 (nsenter is missing or was refused) - nothing done, as no other app would see it"
   log_error "$_tv_no"
+  [ -z "$LOG_SEP_DUE" ] || echo "nolog=1"
   printf '%s\n' "$_tv_no" "rc=1"
   exit 1
 }

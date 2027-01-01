@@ -243,6 +243,7 @@ remove_conflicting_certs() {
     return 0
   }
 
+  set --
   for _rc_src in "$USER_CERT_DIR" "$CUSTOM_CERT_DIR"; do
     [ -d "$_rc_src" ] || continue
     for _rc_f in "$_rc_src"/*; do
@@ -255,6 +256,8 @@ remove_conflicting_certs() {
         ! cert_same "$_rc_f" "$_rc_dir/$_rc_base" && continue
       if _rc_pat=$(rule_subject_match "$_rc_f"); then
         rm -f "$_rc_dir/$_rc_base" 2>/dev/null
+        # Not on Android 7.0: its lookup crashes on an empty file.
+        [ "$SDK" -le 24 ] || set -- "$@" "$_rc_base"
         log_info "Excluded by subject '$_rc_pat': $_rc_base"
         # The certificate it shadowed under that name (a stock one, or the
         # user one a custom one replaced) is staged again.
@@ -272,6 +275,17 @@ remove_conflicting_certs() {
           break
         done
       fi
+    done
+  done
+
+  # Another certificate of that hash is left: an empty file in the place of the
+  # excluded one (user_mark), or Android would not look at the next number.
+  for _rc_base in "$@"; do
+    [ -f "$_rc_dir/$_rc_base" ] && continue
+    for _rc_f in "$_rc_dir/${_rc_base%.*}".*; do
+      [ -s "$_rc_f" ] || continue
+      { true >"$_rc_dir/$_rc_base"; } 2>/dev/null
+      break
     done
   done
 
@@ -1245,12 +1259,14 @@ sync_store() {
 # Live sync - sync_store plus counters, serialised against the watcher.
 # Nothing automatic (watcher, poll loop) and no Force Sync injects while the
 # bootloop guard is active: sync_store would escalate to inject_full.
-# DLS_BUSY=1 after a pass skipped because another sync held the lock.
+# DLS_BUSY=1 after a pass skipped because another sync held the lock, 2 after one
+# skipped because it could not be made; the watcher owes both.
 # DLS_FAILED is the result of the last pass that ran; a skipped one keeps it.
 # do_live_sync [<title>] - with a title (a manual sync) the log separator
 # "=== <time> <title> ===" is written once this pass holds the sync lock, or
-# right before the line that says why it was skipped; at log level 0 right
-# before the pass's first error (LOG_SEP_DUE). A failed pass ends with
+# right before the line that says why it was skipped; at log level 0, or if it
+# could not be written then, right before an error of the pass (LOG_SEP_DUE, left
+# for cmd_sync). A failed pass ends with
 # the error "Live sync failed (rc=N)" while it still holds the lock (if /data had
 # room for one), so no other sync can log between the two lines (action.sh
 # prints the errors of a failed manual sync from there).
@@ -1261,7 +1277,7 @@ do_live_sync() {
     log_warn "Live sync skipped - the bootloop guard is active; Force Inject or service.sh --reset-fail lifts it"
     return 1
   fi
-  lock_acquire "$SYNC_LOCK" 20
+  sync_lock
   _dls_lock=$?
   if [ "$_dls_lock" = 1 ]; then
     [ -n "${1:-}" ] && log_sep "$1"
@@ -1271,8 +1287,13 @@ do_live_sync() {
   fi
 
   if [ -n "${1:-}" ]; then
-    log_sep "$1"
-    [ "$LOG_LEVEL_VAL" -ge 1 ] || LOG_SEP_DUE="$1"
+    { [ "$LOG_LEVEL_VAL" -ge 1 ] && _log_sep "$1"; } || LOG_SEP_DUE="$1"
+  fi
+  if [ "$_dls_lock" = 3 ]; then
+    log_error "Cannot create $SYNC_LOCK (is /data full or read-only?)"
+    log_error "Live sync failed (rc=1)"
+    DLS_BUSY=2
+    return 1
   fi
   log_info "Live sync started"
   if [ "$_dls_lock" = 0 ]; then
@@ -1297,7 +1318,6 @@ do_live_sync() {
   else
     log_error "Live sync failed (rc=$_dls_rc)"
   fi
-  LOG_SEP_DUE=""
   [ "$_dls_lock" != 0 ] || lock_release "$SYNC_LOCK"
   unset _dls_n _dls_lock
   return $_dls_rc
