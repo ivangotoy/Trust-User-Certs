@@ -397,11 +397,13 @@ cert_is_excluded() {
 
 # stage_file <file> <stage> - copies one certificate into the stage, of a user
 # or custom PEM file its first certificate alone (pem_cert); the stock ones
-# have text around them and stay as they are. rc 1 if it did not arrive whole.
+# have text around them and stay as they are. rc 1 if it did not arrive whole,
+# or changed meanwhile (STAGE_AGAIN, see stage_certs).
 stage_file() {
   _sg_t="$2/${1##*/}"
   _sg_n=$(wc -c 2>/dev/null <"$1")
   _sg_c=0
+  _sg_s=""
   case "${1%/*}" in
     "$USER_CERT_DIR" | "$CUSTOM_CERT_DIR") _sg_c=$(pem_cert "$1" | wc -c) ;;
   esac
@@ -410,11 +412,27 @@ stage_file() {
     pem_cert "$1" 2>/dev/null >"$_sg_t"
   else
     cp -f "$1" "$2"/ 2>/dev/null
+    # The source again with the copy: completed right after it was copied, it
+    # would be cut in the stage and have the size read above. -L for a link
+    # only, the stat of Android 7 does not know it.
+    if [ -L "$1" ]; then _sg_o=-Lc; else _sg_o=-c; fi
+    [ -z "$CMD_STAT" ] || _sg_s=$($CMD_STAT "$_sg_o" %s "$1" "$_sg_t" 2>/dev/null)
   fi
-  [ -n "$_sg_n" ] && [ "$_sg_n" = "$(wc -c 2>/dev/null <"$_sg_t")" ]
+  [ -n "$_sg_s" ] && [ -f "$_sg_t" ] || _sg_s="$((_sg_n)) $(wc -c 2>/dev/null <"$_sg_t")"
+  [ -n "$_sg_n" ] && [ "$((_sg_n))" = "${_sg_s##*[!0-9]}" ]
   _sg_rc=$?
-  [ "$_sg_rc" = 0 ] || log_error "Staging failed: ${1##*/} was not copied whole (is /data full?)"
-  unset _sg_t _sg_c _sg_n
+  if [ -n "$_sg_n" ] && [ "$((_sg_n))" != "${_sg_s%%[!0-9]*}" ]; then
+    _sg_rc=1
+    if [ -z "$STAGE_AGAIN" ]; then
+      log_info "${1##*/} changed while it was copied - staging once more"
+    else
+      log_error "Staging failed: ${1##*/} changed again while it was copied"
+    fi
+    STAGE_AGAIN=1
+  elif [ "$_sg_rc" != 0 ]; then
+    log_error "Staging failed: ${1##*/} was not copied whole (is /data full?)"
+  fi
+  unset _sg_t _sg_c _sg_n _sg_s _sg_o
   return "$_sg_rc"
 }
 
@@ -479,11 +497,18 @@ copy_custom_certs() {
 }
 
 # ── Build the full certificate set ────────────────────────────────────────────
-# Returns 1 if any copy came up short (a full /data, say). The callers then
+# Returns 1 if any copy came up short (a full /data, say), or a certificate
+# changed while it was copied, also in the second try. The callers then
 # leave the trust store alone: sync_store and inject_low delete whatever is not
 # staged, and a mount of a short stage would hide the stock certificates from
 # every app.
 stage_certs() {
+  STAGE_AGAIN=""
+  # From the start, as what the file holds by now can be a private key. Only
+  # once, or a file that goes on growing would hold the sync.
+  _stage_certs || { [ -n "$STAGE_AGAIN" ] && _stage_certs; }
+}
+_stage_certs() {
   # Taken before anything is read, so a change made meanwhile differs from
   # it. Kept only once verify_inject finds the store right.
   rm -f "$SYNC_STATE_FILE" 2>/dev/null
