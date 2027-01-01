@@ -12,7 +12,9 @@
 # The release step runs this script and the config as fetched from the dispatched
 # commit, never the copies in the build workspace. A failure before publish
 # deletes the draft once the forge confirms it is still one, and the tag a refused publish
-# left (a lost reply to the draft or the publish request is logged instead).
+# left (a lost reply to the draft or the publish request is logged instead). The draft of a job that
+# was killed stays: the next run names it in its log. A commit older than that of the newest release
+# stops before anything is published.
 # The release builds the dispatched commit as it is: upstream
 # commits that are not in it stop the build (merge and review them in main first), so no
 # upstream code reaches a release unreviewed.
@@ -87,6 +89,16 @@ for r in d:
     m=re.search(r"^versionCode ([0-9]+)\r?$", re.split(r"\r?\n[ \t]*\r?\n", str(r.get("body") or ""), maxsplit=1)[0], re.M)
     if m: best=max(best,int(m.group(1)))
 print(best)'; }
+# from the same list: the tag of the published release of this job with the highest versionCode (one made by
+# hand, for a tag of the original project too, is not counted); the drafts of this job are named in the log
+release_tag() { python3 -I -c 'import json,re,sys
+best=0; tag=""
+for r in json.load(sys.stdin):
+    m=re.match(r"Built by module-release #.*\nversionCode ([0-9]+)", str(r.get("body") or ""))
+    if not m: continue
+    if r.get("draft") is not False: print("==> draft release %s (%s) of an earlier run is still there: check it by hand" % (r["id"],r["tag_name"]), file=sys.stderr)
+    elif int(m.group(1))>best: best=int(m.group(1)); tag=r["tag_name"]
+print(tag)'; }
 pack_paths() { (cd "$WORK" && zip -qr9 -X "$OUT/module.zip" "$@" -x '*/.gitkeep'); }
 load_conf() {
     UPSTREAM_URL="" UPSTREAM_BRANCH="" ZIP_PREFIX="${REPOSITORY#*/}" VERSION_CODE_FLOOR=0 VERSION_CODE_OFFSET=0
@@ -262,7 +274,8 @@ LAST_VC=0
 if git cat-file -e "HEAD:$UPDATE_JSON_PATH" 2>/dev/null; then
     LAST_VC="$(git show "HEAD:$UPDATE_JSON_PATH" | feed_vc)" || die "$UPDATE_JSON_PATH on main has no integer versionCode"
 fi
-REL_VC="$(api GET "/releases?limit=50" | release_vc)" || die "cannot read the release list"
+REL_LIST="$(api GET "/releases?limit=50")" || die "cannot read the release list"
+REL_VC="$(printf '%s' "$REL_LIST" | release_vc)" || die "cannot read the release list"
 case "$LAST_VC" in ''|*[!0-9]*) die "versionCode '$LAST_VC' of $UPDATE_JSON_PATH is not a number" ;; esac
 case "$REL_VC" in ''|*[!0-9]*) die "versionCode '$REL_VC' of the release list is not a number" ;; esac
 [ "$REL_VC" -le "$LAST_VC" ] || LAST_VC=$REL_VC
@@ -271,6 +284,16 @@ if [ "$VC" -le "$LAST_VC" ]; then
     VC=$((LAST_VC + 1))
 fi
 [ "$VC" -ge "$VERSION_CODE_FLOOR" ] || die "versionCode $VC is below the floor $VERSION_CODE_FLOOR"
+# A re-run keeps its commit: one without the work of the newest release would be offered to the phones as
+# its update. Older is a commit before the released one, or one of a side branch that main merged later
+REL_TAG="$(printf '%s' "$REL_LIST" | release_tag)" || die "cannot read the release list"
+if [ -n "$REL_TAG" ]; then
+    REL_SHA="$(git rev-parse -q --verify "refs/tags/$REL_TAG^{commit}")" || die "no tag $REL_TAG of the newest release in the clone"
+    if ! git merge-base --is-ancestor "$REL_SHA" "$SRC_SHA" \
+        && { git merge-base --is-ancestor "$SRC_SHA" "$REL_SHA" || git merge-base --is-ancestor "$REL_SHA" HEAD; }; then
+        die "commit ${SRC_SHA:0:12} is older than ${REL_SHA:0:12} of the newest release $REL_TAG: start a new run on main"
+    fi
+fi
 TAG="$(printf '%s' "$VERSION" | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/-+/-/g; s/^-//; s/-$//')"
 case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
 ZIP_NAME="$ZIP_PREFIX-$TAG.zip"
