@@ -1340,31 +1340,43 @@ function certNameOk(name, hash) {
 
 // The name each wrongly named file needs (action.sh and cert_new_name in
 // sh/inject.sh say the same), by its place in lines; '' for a wrong number
-// whose gap another file is told to fill. stored: the files of the store.
-function certNewNames(lines, stored) {
-  var has = {}, told = {}, names = [], bad = [];
+// whose gap another file has or is told to fill. names.away: another file with
+// that name has to go first. files: those of the snapshot, the custom folder
+// and the store.
+function certNewNames(lines, files) {
+  var has = {}, told = {}, names = [], bad = [], listed = {}, away = {}, base = /\/\.\.\/base_certs\//;
+  names.away = [];
+  // The store is asked for what has no line here only: a file deleted since
+  // the last sync is still in it.
+  var all = files.some(function (f) { return base.test(f); });
   lines.forEach(function (line, i) {
     var p = line.split('|');
-    if (p.length < 4) return;
-    var b64 = p.pop(), state = p.pop(), user = p.pop() === 'user', name = p.join('|'), id = b64, hash = '';
-    try { hash = derParseCert(b64).hash; id = certBytes(b64).d.join(); } catch (e) {}
-    if (id) (has['/' + name] = has['/' + name] || []).push(id);
+    if (p.length < 4) { all = false; return; }
+    var b64 = p.pop(), state = p.pop(), user = p.pop() === 'user', name = p.join('|'), id = b64, hash = '', key = false;
+    try { hash = derParseCert(b64).hash; id = certBytes(b64).d.join(); } catch (e) {
+      try { key = /-----.*PRIVATE KEY/.test(atob(b64)) && !/-----BEGIN [A-Z0-9 ]*CERTIFICATE-----/.test(atob(b64)); } catch (e2) {}
+    }
+    listed['/' + name] = true;
+    // A key alone never gets into the store, one of another hash has to move.
+    if (key || (hash && !certNameOk(name, hash))) away['/' + name] = away['/' + name] || !user;
+    else if (id) (has['/' + name] = has['/' + name] || []).push(id);
     var gap = certNameOk(name, hash) ? state.slice(1) : '';
     if (!hash || (certNameOk(name, hash) && !gap)) return;
-    bad.push({ i: i, hash: hash, id: id, gap: gap, turn: state === 'x' ? 4 : (gap ? 2 : 0) + (user ? 1 : 0) });
+    bad.push({ i: i, hash: hash, id: id, gap: gap, user: user, turn: state === 'x' ? 4 : (gap ? 2 : 0) + (user ? 1 : 0) });
   });
-  // One without a line: of the system, or not listed.
-  stored.forEach(function (f) {
-    f = f.slice(f.lastIndexOf('/'));
-    has[f] = has[f] || ['?'];
+  files.forEach(function (f) {
+    var n = f.slice(f.lastIndexOf('/'));
+    if (base.test(f) || (!listed[n] && (!all || f === STATUS.CUSTOM_DIR + n))) has[n] = has[n] || ['?'];
   });
   [0, 1, 2, 3, 4].forEach(function (turn) {
     bad.forEach(function (b) {
       if (b.turn !== turn) return;
       var n = b.gap || 0, f = '/' + b.hash + '.';
       var other = function (id) { return id !== b.id; };
-      while (!b.gap && ((has[f + n] || []).some(other) || other(told[f + n] || b.id))) n++;
-      if (other(told[f + n] || b.id)) { names[b.i] = ''; return; }
+      var taken = function () { return (has[f + n] || []).some(other) || other(told[f + n] || b.id); };
+      while (!b.gap && taken()) n++;
+      if (taken()) { names[b.i] = ''; return; }
+      names.away[b.i] = away[f + n] && !b.user;
       told[f + n] = b.id;
       names[b.i] = b.hash + '.' + n;
     });
@@ -1394,10 +1406,11 @@ async function refreshCerts(quiet) {
   try {
     // Without certificates --certs prints nothing, so an error shows in its
     // status only. The cards of a list that was cut short are still shown.
-    // And the files of the store that are not empty: a system certificate can
-    // have the name a file needs. Only the lines of --certs hold a "|".
+    // And the files that can have the name another one needs (certNewNames),
+    // those that are not empty. Only the lines of --certs hold a "|".
     raw = await svc('--certs && echo rc=0' + (STATUS.STORE_DIR
-      ? "; grep -l '^' " + STATUS.STORE_DIR + "/* 2>/dev/null | tr '|' '?'" : ''), 60000);
+      ? "; grep -l '^' " + STATUS.CUSTOM_DIR + '/../base_certs/* ' + STATUS.CUSTOM_DIR + '/* ' +
+        STATUS.STORE_DIR + "/* 2>/dev/null | tr '|' '?'" : ''), 60000);
     if (!/^rc=0$|\|.*\|.*\|/m.test(raw)) throw new Error('no list');
   } catch (e) {
     if (run !== _certsRun) return;
@@ -1479,7 +1492,8 @@ async function refreshCerts(quiet) {
             '<div class="cert-row">file &nbsp;<b>' + esc(name) + '</b> &nbsp;' + esc(cert.fmt) + '</div>' +
             (badName
               ? '<div class="cert-row cert-expired">Android ignores this name ' + (newNames[i]
-                ? '- rename it to &nbsp;<b>' + esc(newNames[i]) + '</b></div>'
+                ? '- rename it to &nbsp;<b>' + esc(newNames[i]) + '</b></div>' + (newNames.away[i]
+                  ? '<div class="cert-row cert-expired">move the file that has this name away first</div>' : '')
                 : 'while a number before it is missing</div>')
               : '') +
             (cert.issuer && cert.issuer !== cert.cn

@@ -231,21 +231,42 @@ cert_tell() {
   return "$_ct_rc"
 }
 
+# cert_name_free <file> <name> <store> - true if no other certificate keeps that
+# name: a stock one (<store> without a snapshot), or one in the folders. Those
+# too, as one a rule keeps out, or that waits for its sync, is not in the store.
+# A private key alone never gets there, and a file with the name of another
+# hash has to move itself: if such a file is in the way, CERT_NOTE says so.
+cert_name_free() {
+  CERT_NOTE=""
+  for _nf_f in "$BASE_CERT_DIR"/*; do break; done
+  if [ -e "$_nf_f" ]; then _nf_f=$BASE_CERT_DIR; else _nf_f=$3; fi
+  if [ -s "$_nf_f/$2" ] && ! cert_same "$1" "$_nf_f/$2"; then
+    unset _nf_f
+    return 1
+  fi
+  for _nf_f in "$CUSTOM_CERT_DIR" "$USER_CERT_DIR"; do
+    [ -s "$_nf_f/$2" ] && ! cert_same "$1" "$_nf_f/$2" || continue
+    if ! key_only "$_nf_f/$2"; then
+      cert_name_ok "$_nf_f/$2"
+      [ $? = 1 ] || { unset _nf_f; return 1; }
+    fi
+    [ "$_nf_f" != "$CUSTOM_CERT_DIR" ] || [ "${1%/*}" != "$_nf_f" ] ||
+      CERT_NOTE=" (move the file that has this name away first)"
+  done
+  unset _nf_f
+  return 0
+}
+
 # cert_new_name <file> <hash> <store> - sets CERT_NAME to the name a file of
-# another name needs: <hash>.<n> with the first number that no other
-# certificate has or was told. The folders too: one a rule keeps out, or that
-# waits for its sync, is not in the store.
+# another name needs: <hash>.<n> with the first number that is free and that no
+# other certificate was told (CERT_NOTE: see cert_name_free).
 cert_new_name() {
   _nn_i=0
-  while :; do
-    CERT_NAME="$2.$_nn_i"
+  while CERT_NAME="$2.$_nn_i"; do
     _nn_i=$((_nn_i + 1))
-    for _nn_f in "$3" "$CUSTOM_CERT_DIR" "$USER_CERT_DIR"; do
-      [ -s "$_nn_f/$CERT_NAME" ] && ! cert_same "$1" "$_nn_f/$CERT_NAME" && continue 2
-    done
-    cert_tell "$1" "$CERT_NAME" && break
+    cert_name_free "$1" "$CERT_NAME" "$3" && cert_tell "$1" "$CERT_NAME" && break
   done
-  unset _nn_i _nn_f
+  unset _nn_i
 }
 
 # ── Exclusion rules (AdGuard & friends) ───────────────────────────────────────
@@ -459,7 +480,7 @@ copy_custom_certs() {
       _cc_rc=$?
       if [ -n "$_cc_hash" ]; then
         cert_new_name "$_cc_f" "$_cc_hash" "$_cc_dst"
-        log_warn "Custom cert '$_cc_base' has the wrong file name - Android ignores it, rename it to $CERT_NAME"
+        log_warn "Custom cert '$_cc_base' has the wrong file name - Android ignores it, rename it to $CERT_NAME$CERT_NOTE"
       elif [ "$_cc_rc" != 2 ]; then
         log_warn "Custom cert '$_cc_base' is not named <subject_hash_old>.0 - Android ignores it"
       fi
@@ -484,8 +505,9 @@ copy_custom_certs() {
   for _cc_f in "$CUSTOM_CERT_DIR"/*; do
     [ -f "$_cc_f" ] && _cc_hash=$(cert_gap "$_cc_f" "$_cc_dst") && cert_name_ok "$_cc_f" && ! key_only "$_cc_f" || continue
     _cc_base="${_cc_f##*/}"
-    if cert_tell "$_cc_f" "${_cc_base%.*}.$_cc_hash"; then
-      log_warn "Custom cert '$_cc_base' has a number Android never reaches - rename it to ${_cc_base%.*}.$_cc_hash"
+    _cc_hash="${_cc_base%.*}.$_cc_hash"
+    if cert_name_free "$_cc_f" "$_cc_hash" "$_cc_dst" && cert_tell "$_cc_f" "$_cc_hash"; then
+      log_warn "Custom cert '$_cc_base' has a number Android never reaches - rename it to $_cc_hash$CERT_NOTE"
     else
       log_warn "Custom cert '$_cc_base' has a number Android never reaches while one before it is missing"
     fi

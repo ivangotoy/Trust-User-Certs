@@ -198,7 +198,7 @@ else
         fi
         cert_new_name "$f" "$h" "$store"
         if [ "$src" = custom ]; then
-          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): rename it to $CERT_NAME"
+          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): rename it to $CERT_NAME$CERT_NOTE"
         else
           printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): Android looks it up as $CERT_NAME"
         fi
@@ -209,10 +209,10 @@ else
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
         h=${f##*/}
         h=${h%.*}.$(cert_gap "$f" "$store")
-        if ! cert_tell "$f" "$h"; then
+        if ! cert_name_free "$f" "$h" "$store" || ! cert_tell "$f" "$h"; then
           printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): Android finds it once no number before it is missing"
         elif [ "$src" = custom ]; then
-          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): rename it to $h"
+          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): rename it to $h$CERT_NOTE"
         else
           printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): Android looks it up as $h"
         fi

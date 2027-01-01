@@ -226,6 +226,127 @@ J
   rg_finds "renamed" former self
 }
 
+# -- a file that does not stay there ------------------------------------------
+
+# fn_key <number> - a private key alone in the custom folder: left out of the
+# store, with nothing in its place.
+fn_key() {
+  _fk=PRIVATE
+  printf '%s\n' "-----BEGIN $_fk KEY-----" bWFkZSB1cCBmb3IgdGhlIHRlc3Rz "-----END $_fk KEY-----" >"$CERTS/$RG_HASH.$1"
+}
+
+# fn_away <file name> <what> - the Action button and the log say that the file
+# which has the told name has to go first; fn_not_away: they do not.
+FN_AWAY="(move the file that has this name away first)"
+fn_away() {
+  assert_eq "$(fn_line "$1" | grep -cF "$FN_AWAY")" 1 "$2: the Action button about the file in the way"
+  assert_eq "$(grep -F "'$1'" "$TUC_LOG" | tail -n 1 | grep -cF "$FN_AWAY")" 1 "$2: the log about the file in the way"
+}
+fn_not_away() { assert_eq "$(fn_line "$1" | grep -cF "$FN_AWAY")" 0 "$2: a file in the way"; }
+
+test_free_name_is_told_the_number_of_a_key_without_certificate() {
+  for sdk in 33 35; do
+    rg_dev "$sdk"
+    fn_key 0
+    fn_named export.pem former
+    fn_press
+    fn_is export.pem 0 "SDK $sdk, .0 is a key alone"
+    assert_eq "$(fn_logged export.pem)" "$RG_HASH.0" "SDK $sdk: the log"
+    fn_away export.pem "SDK $sdk"
+    mv "$CERTS/$RG_HASH.0" "$TUC_ROOT/key"
+    mv "$CERTS/export.pem" "$CERTS/$RG_HASH.0"
+    fn_press
+    rg_finds "SDK $sdk: renamed" former
+  done
+}
+
+test_wrong_number_behind_a_key_is_told_to_move_the_key() {
+  rg_dev 34
+  fn_key 0
+  rg_custom 1 former
+  fn_press
+  fn_is "$RG_HASH.1" 0 ".0 is a key alone"
+  fn_away "$RG_HASH.1" ".0 is a key alone"
+  rm -f "${CERTS:?}/$RG_HASH.0"
+  fn_press
+  fn_is "$RG_HASH.1" 0 "no .0"
+  fn_not_away "$RG_HASH.1" "no .0"
+}
+
+# A CA of another subject was copied over the old .0.
+test_free_name_is_told_the_number_of_a_file_that_has_to_move() {
+  rg_dev 34
+  fn_named old-ca.pem former
+  cat "$TUC_REPO/tests/fixtures/other-ca.pem" >"$CERTS/$RG_HASH.0"
+  fn_press
+  assert_eq "$(fn_told "$RG_HASH.0")" "$OTHER_HASH.0" "the file in the way"
+  fn_not_away "$RG_HASH.0" "the file in the way"
+  fn_is old-ca.pem 0 "the .0 has to move"
+  fn_away old-ca.pem "the .0 has to move"
+  mv "$CERTS/$RG_HASH.0" "$CERTS/$OTHER_HASH.0"
+  mv "$CERTS/old-ca.pem" "$CERTS/$RG_HASH.0"
+  fn_press
+  rg_finds "both renamed" former
+  assert_grep '^Status: WORKING$' "$TUC_ROOT/action.out" "both renamed"
+}
+
+# With the phone's own certificate below it, the number stays taken.
+test_free_name_is_not_told_the_number_of_a_stock_certificate_below_a_key() {
+  rg_dev 34
+  fn_stock 0 self
+  fn_key 0
+  fn_named export.pem former
+  fn_press
+  fn_is export.pem 1 "stock below the key"
+  fn_not_away export.pem "stock below the key"
+  cards_node || return 0
+  fn_cards "stock below the key" export.pem 1
+}
+
+test_card_tells_the_number_of_a_file_that_does_not_stay() {
+  cards_node || return 0
+  for what in key other; do
+    rg_dev 34
+    if [ "$what" = key ]; then fn_key 0; else cat "$TUC_REPO/tests/fixtures/other-ca.pem" >"$CERTS/$RG_HASH.0"; fi
+    fn_named export.pem former
+    parts_inject
+    fn_cards ".0: $what" export.pem 0
+    cards_page ".0: $what" <<'J'
+opened(() => {
+  const away = (n) => card(n).lines.filter((l) => l === 'move the file that has this name away first').length;
+  p.is('the file in the way', away('export.pem'), 1);
+  if (card('21ce55b4.0').file) p.is('the other card', away('21ce55b4.0'), 0);
+});
+J
+  done
+}
+
+# Live Sync is off: the old one is deleted, the store has it until the sync.
+test_card_does_not_count_a_certificate_that_is_deleted() {
+  cards_node || return 0
+  for where in custom user; do
+    rg_dev 34
+    "fn_$where" 0 self
+    parts_inject
+    rm -f "${CERTS:?}/$RG_HASH.0" "${TUC_USER:?}/$RG_HASH.0"
+    fn_named renewed.pem former
+    fn_cards "a deleted $where certificate" renewed.pem 0
+    mv "$CERTS/renewed.pem" "$CERTS/$RG_HASH.0"
+    parts_sync
+    rg_finds "a deleted $where certificate, renamed" former
+  done
+}
+
+# The store has the .1 and no .0 yet; a .0 waits in the folder.
+test_card_of_a_wrong_number_is_not_told_a_name_that_waits_for_its_sync() {
+  cards_node || return 0
+  rg_dev 34
+  rg_custom 1 former
+  parts_inject
+  rg_custom 0 self
+  fn_cards "a waiting .0" "$RG_HASH.1" ""
+}
+
 # -- without the tools for the hash -------------------------------------------
 
 test_wrong_number_is_told_as_one_without_a_hash_tool() {
