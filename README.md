@@ -115,7 +115,7 @@ The system certificate store moved into the APEX Conscrypt module at `/apex/com.
 1. `post-fs-data.sh` records `DEFERRED=1` and exits
 2. `service.sh` waits for zygote, tears down any previous overlay, then bind mounts the merged set over the APEX path, the versioned APEX path and `/system/etc/security/cacerts` (one tmpfs, so a sync updates all three), also in the mount namespaces of init, zygote and every app already running (zygote is found by its command line, since on some ROMs its process name is `main`)
 
-A user or custom certificate in binary (DER) form - Android saves the ones installed in Settings that way - goes into this set as PEM, the form the TLS library of Flutter apps reads from `/system/etc/security/cacerts`; the file in its own folder stays as it is. The PEM is decoded again and compared with the original before it is used, and without a `base64` tool the DER file is used as before.
+A user or custom certificate in binary (DER) form - Android saves the ones installed in Settings that way - goes into this set as PEM, the form the TLS library of Flutter apps reads from `/system/etc/security/cacerts`; the file in its own folder stays as it is. The PEM is decoded again and compared with the original before it is used, and without a `base64` tool the DER file is used as before. So is a DER file above 64 KB, far larger than any real CA certificate.
 
 Of a user or custom PEM file only the first certificate goes into the set, on every Android version: every app can read the store, so a private key in the file stays out, and Android up to 16 cannot read a file with text before the certificate. The file in its own folder stays as it is here too.
 

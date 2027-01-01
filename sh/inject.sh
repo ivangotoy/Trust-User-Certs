@@ -176,7 +176,7 @@ refresh_base_certs() {
 cert_has() {
   grep -q -- "$1" "$2" 2>/dev/null && return 0
   [ -n "$CMD_BASE64" ] || return 1
-  grep -q -- '-----BEGIN' "$2" 2>/dev/null || return 1
+  is_pem "$2" || return 1
   pem_cert "$2" | grep -v -- '-----' | tr -d '\r \t' |
     $CMD_BASE64 -d 2>/dev/null | grep -q -- "$1"
 }
@@ -184,7 +184,7 @@ cert_has() {
 # cert_b64 <file> - the certificate as one line of base64: the body of a PEM
 # file joined, or a DER file encoded. rc 1 for that without a base64 tool.
 cert_b64() {
-  if grep -q -- '-----BEGIN' "$1" 2>/dev/null; then
+  if is_pem "$1"; then
     pem_cert "$1" | grep -v -- '-----' | tr -d '\r\n \t'
   else
     [ -n "$CMD_BASE64" ] || return 1
@@ -426,7 +426,7 @@ stage_file() {
   _sg_c=0
   _sg_s=""
   case "${1%/*}" in
-    "$USER_CERT_DIR" | "$CUSTOM_CERT_DIR") _sg_c=$(pem_cert "$1" | wc -c) ;;
+    "$USER_CERT_DIR" | "$CUSTOM_CERT_DIR") ! is_pem "$1" || _sg_c=$(pem_cert "$1" | wc -c) ;;
   esac
   if [ "$((_sg_c))" -gt 0 ] && [ "$_sg_c" != "$_sg_n" ]; then
     _sg_n="$_sg_c"
@@ -492,7 +492,7 @@ copy_custom_certs() {
       [ -f "$_cc_dst/$_cc_base" ] || { true >"$_cc_dst/$_cc_base"; } 2>/dev/null
       continue
     fi
-    [ "$(grep -c -- "-----BEGIN $PEM_CERT" "$_cc_f" 2>/dev/null)" -gt 1 ] 2>/dev/null &&
+    [ "$(grep -c -- "-----BEGIN $PEM_CERT" "$_cc_f" 2>/dev/null)" -gt 1 ] 2>/dev/null && is_pem "$_cc_f" &&
       log_warn "Custom cert '$_cc_base' holds more than one certificate - only the first one is used, put each into its own file"
     if ! stage_file "$_cc_f" "$_cc_dst"; then
       unset _cc_dst _cc_f _cc_base _cc_hash _cc_rc
@@ -622,10 +622,10 @@ _stage_certs() {
 # reads both; BoringSSL in Flutter apps reads only PEM from
 # /system/etc/security/cacerts, which gets the same set. Only names from the
 # user or custom dir, and only files that parse as a DER certificate: the
-# stock certificates and a file that is no certificate stay as they are. Each
-# PEM is decoded again and compared with the DER before it replaces it; a
+# stock certificates and a file that is no certificate stay as they are. So does
+# one above 64 KB: no real CA is that large, and every look at it as PEM takes
+# time. Each PEM is decoded again and compared with the DER before it replaces it; a
 # mismatch fails the staging (rc 1). Without a base64 tool nothing changes.
-PEM_COLS='????????????????????????????????????????????????????????????????'
 stage_pem() {
   [ "$SDK" -ge 34 ] && [ -n "$CMD_BASE64" ] || return 0
   _sp_t="$DATA_DIR/stage_pem.$$"
@@ -633,34 +633,31 @@ stage_pem() {
     [ -f "$_sp_f" ] || continue
     _sp_n="${_sp_f##*/}"
     [ -s "$USER_CERT_DIR/$_sp_n" ] || [ -f "$CUSTOM_CERT_DIR/$_sp_n" ] || continue
-    grep -q -- '-----BEGIN' "$_sp_f" 2>/dev/null && continue
+    is_pem "$_sp_f" && continue
+    [ "$(wc -c <"$_sp_f")" -le 65536 ] 2>/dev/null || continue
     cert_name_hash "$_sp_f" >/dev/null || continue
-    _sp_b=$($CMD_BASE64 <"$_sp_f" 2>/dev/null | tr -d '\r\n')
     {
       echo '-----BEGIN CERTIFICATE-----'
-      while [ "${#_sp_b}" -gt 64 ]; do
-        # shellcheck disable=SC2295 # PEM_COLS is a pattern on purpose
-        printf '%s\n' "${_sp_b%"${_sp_b#$PEM_COLS}"}"
-        # shellcheck disable=SC2295
-        _sp_b="${_sp_b#$PEM_COLS}"
-      done
-      printf '%s\n' "$_sp_b"
+      # cert_name_hash found an awk.
+      $CMD_BASE64 <"$_sp_f" 2>/dev/null | tr -d '\r' | $CMD_AWK '
+        { b = b $0; while (length(b) >= 64) { print substr(b, 1, 64); b = substr(b, 65) } }
+        END { if (b != "") print b }'
       echo '-----END CERTIFICATE-----'
     } >"$_sp_t" 2>/dev/null
     sed -n '/-----BEGIN/,/-----END/p' "$_sp_t" 2>/dev/null | grep -v -- '-----' |
       $CMD_BASE64 -d >"$_sp_t.der" 2>/dev/null
-    if [ -z "$_sp_b" ] || ! cmp -s "$_sp_t.der" "$_sp_f" 2>/dev/null ||
+    if ! cmp -s "$_sp_t.der" "$_sp_f" 2>/dev/null ||
       ! mv -f "$_sp_t" "$_sp_f" 2>/dev/null; then
       log_error "Staging failed: $_sp_n could not be converted to PEM intact"
       rm -f "$_sp_t" "$_sp_t.der" 2>/dev/null
-      unset _sp_t _sp_f _sp_n _sp_b
+      unset _sp_t _sp_f _sp_n
       return 1
     fi
     rm -f "$_sp_t.der" 2>/dev/null
     log_debug "Staged $_sp_n as PEM"
   done
   rm -f "$_sp_t" 2>/dev/null
-  unset _sp_t _sp_f _sp_n _sp_b
+  unset _sp_t _sp_f _sp_n
   return 0
 }
 

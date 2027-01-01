@@ -1186,7 +1186,10 @@ function derParseLen(d, pos) {
 function certBytes(b64) {
   var bin = atob(b64.replace(/\s/g, ''));
   var fmt = 'DER';
-  var m = /-----BEGIN (?:X509 |TRUSTED )?CERTIFICATE-----([A-Za-z0-9+\/=\s]+)-----END/.exec(bin);
+  // DER with a PEM text in a field is DER (is_der in sh/common.sh), and the
+  // block is the one pem_cert finds: whole, no other BEGIN before its END.
+  var m = !/^0[\x80-\x84]/.test(bin) &&
+    /-----BEGIN (?:X509 )?(?:TRUSTED )?CERTIFICATE-----((?:(?!-----BEGIN )[^])*?)-----END (?:X509 )?(?:TRUSTED )?CERTIFICATE-----/.exec(bin);
   if (m) {
     bin = atob(m[1].replace(/\s/g, ''));
     fmt = 'PEM';
@@ -1258,7 +1261,7 @@ function derParseCert(b64) {
       for (var i = 0; i + 1 < bytes.length; i += 2) s += String.fromCharCode((bytes[i] << 8) | bytes[i + 1]);
       return s;
     }
-    if (tag === 0x14) return String.fromCharCode.apply(null, bytes); // T61: Latin-1
+    if (tag === 0x14) return Array.from(bytes, function (c) { return String.fromCharCode(c); }).join(''); // T61: Latin-1
     return new TextDecoder('utf-8').decode(bytes);
   }
 
@@ -1354,7 +1357,7 @@ function certNewNames(lines, files) {
     if (p.length < 4) { all = false; return; }
     var b64 = p.pop(), state = p.pop(), user = p.pop() === 'user', name = p.join('|'), id = b64, hash = '', key = false;
     try { hash = derParseCert(b64).hash; id = certBytes(b64).d.join(); } catch (e) {
-      try { key = /-----.*PRIVATE KEY/.test(atob(b64)) && !/-----BEGIN [A-Z0-9 ]*CERTIFICATE-----/.test(atob(b64)); } catch (e2) {}
+      try { key = !/^0[\x80-\x84]/.test(atob(b64)) && /-----.*PRIVATE KEY/.test(atob(b64)) && !/-----BEGIN [A-Z0-9 ]*CERTIFICATE-----/.test(atob(b64)); } catch (e2) {}
     }
     listed['/' + name] = true;
     // A key alone never gets into the store, one of another hash has to move.

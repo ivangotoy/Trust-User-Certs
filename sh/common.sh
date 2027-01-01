@@ -140,6 +140,26 @@ CMD_OD=$(resolve_cmd od)
 CMD_AWK=$(resolve_cmd awk)
 CMD_MD5SUM=$(resolve_cmd md5sum)
 
+# is_der <file> - begins as a DER certificate (30 80 to 30 84): for Android it is
+# that one, whatever text is in it. Without od nothing is known to be DER.
+is_der() {
+  [ -n "$CMD_OD" ] || return 1
+  case "$($CMD_OD -An -tx1 -N2 "$1" 2>/dev/null)" in
+    *'30 8'[0-4]*) return 0 ;;
+  esac
+  return 1
+}
+
+# is_pem <file> - has a BEGIN line and is not DER with such a text in a field.
+# Most PEM files begin with that line: they cost no more than the grep.
+is_pem() {
+  case "$(grep -n -- '-----BEGIN' "$1" 2>/dev/null)" in
+    '') return 1 ;;
+    1:-*) return 0 ;;
+  esac
+  ! is_der "$1"
+}
+
 # pem_cert <file> - prints the first certificate block of a PEM file, from the
 # first "-" of its BEGIN line to its END line, and nothing else: no private
 # key, no text, no further certificate. Prints nothing if there is none.
@@ -148,25 +168,34 @@ pem_cert() {
   # Another BEGIN before the END: that block was cut short, start again. The
   # END comes first, as a BEGIN can be glued to it (files joined without a
   # line end). The rest is read to its end: with q, GNU sed adds a line end
-  # to a last line that has none.
+  # to a last line that has none. The lines wait in the hold space: searched
+  # again with each new one, a large file takes minutes. Back with g: in
+  # busybox x and G add that line end too.
   sed -n ":s
 s/.*-----BEGIN /-----BEGIN /
 /^-----BEGIN $PEM_CERT/!d
+/-----END $PEM_CERT/be
+h
 :a
-/-----END $PEM_CERT/{
-s/\(-----END $PEM_CERT$CR*\).*/\1/p
-:e
 n
+/-----END $PEM_CERT/{
+H
+g
 be
 }
-/\n.*-----BEGIN /bs
-N
-ba" "$1" 2>/dev/null
+/-----BEGIN /bs
+H
+ba
+:e
+s/\(-----END $PEM_CERT$CR*\).*/\1/p
+:r
+n
+br" "$1" 2>/dev/null
 }
 
 # key_only <file> - a file with a private key and no certificate: it never
 # goes into the store, which every app can read.
-key_only() { grep -q -- '-----.*PRIVATE KEY' "$1" 2>/dev/null && [ -z "$(pem_cert "$1")" ]; }
+key_only() { grep -q -- '-----.*PRIVATE KEY' "$1" 2>/dev/null && ! is_der "$1" && [ -z "$(pem_cert "$1")" ]; }
 
 # cert_in <file> <dir> - the stage or store <dir> has this certificate under
 # that name (cert_same in inject.sh), not another one or Android's empty mark.
@@ -185,7 +214,7 @@ cert_in() {
 cert_name_hash() {
   [ -n "$CMD_OD" ] && [ -n "$CMD_AWK" ] && [ -n "$CMD_MD5SUM" ] || return 1
   [ -f "$1" ] || return 1
-  if grep -q -- '-----BEGIN' "$1" 2>/dev/null; then
+  if is_pem "$1"; then
     [ -n "$CMD_BASE64" ] || return 1
     _ch_esc=$(pem_cert "$1" | grep -v -- '-----' |
       tr -d '\r \t' | $CMD_BASE64 -d 2>/dev/null | $CMD_OD -An -v -tx1 2>/dev/null | _cert_subject_esc)
@@ -198,8 +227,9 @@ cert_name_hash() {
     unset _ch_esc
     return "$_ch_rc"
   }
+  # Line by line: in mksh printf is a program, its argument has a limit (128 KB).
   # shellcheck disable=SC2059 # the format is a string of \ooo escapes only
-  _ch_md5=$(printf "$_ch_esc" | $CMD_MD5SUM 2>/dev/null)
+  _ch_md5=$(for _ch_l in $_ch_esc; do printf "$_ch_l"; done | $CMD_MD5SUM 2>/dev/null)
   _ch_md5="${_ch_md5%% *}"
   unset _ch_esc
   case "$_ch_md5" in
@@ -258,7 +288,7 @@ cert_name_ok() {
 # none or a tool is missing.
 cert_cn() {
   [ -n "$CMD_OD" ] && [ -n "$CMD_AWK" ] && [ -f "$1" ] || return 1
-  if grep -q -- '-----BEGIN' "$1" 2>/dev/null; then
+  if is_pem "$1"; then
     [ -n "$CMD_BASE64" ] || return 1
     _ccn=$(pem_cert "$1" | grep -v -- '-----' |
       tr -d '\r \t' | $CMD_BASE64 -d 2>/dev/null | $CMD_OD -An -v -tx1 2>/dev/null | _cert_subject_esc cn)
@@ -300,9 +330,10 @@ cert_gap() {
 user_mark() { [ "${1%/*}" = "$USER_CERT_DIR" ] && [ -f "$1" ] && [ ! -s "$1" ]; }
 
 # Reads `od -tx1` output of a DER certificate and prints its subject
-# (the whole DER element) as printf \ooo escapes, or nothing if there is none
-# or the certificate is cut short.
-# _cert_subject_esc cn - prints the subject's first CN instead (cert_cn).
+# (the whole DER element) as printf \ooo escapes in lines of 30000 bytes, or
+# nothing if there is none or the certificate is cut short.
+# _cert_subject_esc cn - prints the subject's first CN instead (cert_cn), at
+# most 256 bytes of it (X.520 allows 64 characters).
 _cert_subject_esc() {
   $CMD_AWK -v cn="${1:-}" '
     BEGIN { for (i = 0; i < 256; i++) H[sprintf("%02x", i)] = i; n = 0 }
@@ -350,7 +381,7 @@ _cert_subject_esc() {
             if (L == 3 && B[C] == 85 && B[C + 1] == 4 && B[C + 2] == 3 && v < ae) {
               hdr(v); if (BAD || C + L > ae) exit
               out = ""
-              for (i = C; i < C + L; i++) out = out ((B[i] >= 32 && B[i] <= 126) ? sprintf("%c", B[i]) : "?")
+              for (i = C; i < C + L && i < C + 256; i++) out = out ((B[i] >= 32 && B[i] <= 126) ? sprintf("%c", B[i]) : "?")
               if (out != "") print out
               exit
             }
@@ -360,9 +391,7 @@ _cert_subject_esc() {
         }
         exit
       }
-      out = ""
-      for (i = q; i < e; i++) out = out sprintf("\\%03o", B[i])
-      print out
+      for (i = q; i < e; i++) printf "\\%03o%s", B[i], ((i - q) % 30000 == 29999 ? "\n" : "")
     }'
 }
 
