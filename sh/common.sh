@@ -645,10 +645,12 @@ file_size() {
 }
 
 # ── Process identity (a PID from a file is never trusted on its own) ──────────
-# pid_alive <pid> - exists and is not a zombie. Builtins only (hot path).
+# pid_alive <pid> - exists, is not a zombie and runs as this user: an app can have
+# the number now, with any command line. Only the folder tells, the files in it can
+# show root for an app too. Builtins only (hot path).
 pid_alive() {
   case "$1" in '' | 0 | *[!0-9]*) return 1 ;; esac
-  [ -r "/proc/$1/stat" ] || return 1
+  [ -O "/proc/$1" ] && [ -r "/proc/$1/stat" ] || return 1
   { read -r _pa_st <"/proc/$1/stat"; } 2>/dev/null || return 1
   _pa_st="${_pa_st##*) }"
   case "$_pa_st" in

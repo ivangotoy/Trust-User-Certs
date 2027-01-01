@@ -1081,12 +1081,14 @@ ns_bind() {
 }
 
 # pids_without_overlay <argv0>... - those processes that do not see the
-# overlay, on one line. One that has just exited is left out.
+# overlay, on one line. One that has just exited is left out: until its parent
+# collects it the files stay, but it has no command line any more.
 pids_without_overlay() {
   _po_l=""
   for _po_p in $(argv0_pids "$@"); do
     ns_has_mount "$_po_p" "$APEX_CONSCRYPT_DIR" && continue
-    [ -f "$PROC_DIR/$_po_p/mountinfo" ] && _po_l="$_po_l $_po_p"
+    [ -f "$PROC_DIR/$_po_p/mountinfo" ] &&
+      grep -q . "$PROC_DIR/$_po_p/cmdline" 2>/dev/null && _po_l="$_po_l $_po_p"
   done
   printf '%s' "${_po_l# }"
   unset _po_l _po_p

@@ -149,7 +149,7 @@ Change detected (2 event(s), first: n cacerts-added/87bc3517.0)
 
 Every 60 seconds the watcher checks that `inotifyd` is still alive and restarts it if not, followed by one resync. When the watcher starts (at boot, or when Live Sync is turned on) it compares the certificates with `last_sync_state` and syncs once if they changed while nothing was watching. After more than 5 failures in 10 minutes - or when `inotifyd` does not exist - it switches to polling every 30 s. A sync lock serialises the watcher, syncs and Force Inject from the UI, and the inject at boot (on Android 14+ and after a late load it waits up to 20 s for it, else not at all, and then injects anyway); it stores its owner PID, so a process that dies mid-sync cannot leave Live Sync stuck.
 
-PIDs from a file are never trusted on their own: a process counts as the watcher only if it is alive, not a zombie, and its command line contains the module's path. Runtime files are cleared at every boot.
+PIDs from a file are never trusted on their own: a process counts as the watcher only if it is alive, not a zombie, runs as root like the module, and its command line contains the module's path. Runtime files are cleared at every boot.
 
 ---
 

@@ -8,7 +8,8 @@
 DATA_DIR="/data/adb/trust-user-certs"
 
 # Stop the Live Sync watcher and its inotifyd - but only processes that really
-# are ours: a PID file can point at a recycled PID. Self-contained on purpose
+# are ours: a PID file can point at a recycled PID, also of an app, and only the
+# owner of its /proc folder (-O) tells that one apart. Self-contained on purpose
 # (the module files may already be gone when this runs).
 tuc_pid() {
   # On a full /data the number is the target of a link.
@@ -16,7 +17,7 @@ tuc_pid() {
   case "$_p" in '' | *[!0-9]*) _p=0 ;; esac
   printf '%s' "$_p"
 }
-tuc_is() { [ "$1" -gt 0 ] && [ -r "/proc/$1/cmdline" ] && grep -q -F -- "$2" "/proc/$1/cmdline" 2>/dev/null; }
+tuc_is() { [ "$1" -gt 0 ] && [ -O "/proc/$1" ] && [ -r "/proc/$1/cmdline" ] && grep -q -F -- "$2" "/proc/$1/cmdline" 2>/dev/null; }
 
 PID=$(tuc_pid "$DATA_DIR/watcher.pid")
 if tuc_is "$PID" "trust-user-certs/service.sh"; then
