@@ -243,6 +243,7 @@ remove_conflicting_certs() {
     return 0
   }
 
+  set --
   for _rc_src in "$USER_CERT_DIR" "$CUSTOM_CERT_DIR"; do
     [ -d "$_rc_src" ] || continue
     for _rc_f in "$_rc_src"/*; do
@@ -255,6 +256,8 @@ remove_conflicting_certs() {
         ! cert_same "$_rc_f" "$_rc_dir/$_rc_base" && continue
       if _rc_pat=$(rule_subject_match "$_rc_f"); then
         rm -f "$_rc_dir/$_rc_base" 2>/dev/null
+        # Not on Android 7.0: its lookup crashes on an empty file.
+        [ "$SDK" -le 24 ] || set -- "$@" "$_rc_base"
         log_info "Excluded by subject '$_rc_pat': $_rc_base"
         # The certificate it shadowed under that name (a stock one, or the
         # user one a custom one replaced) is staged again.
@@ -272,6 +275,17 @@ remove_conflicting_certs() {
           break
         done
       fi
+    done
+  done
+
+  # Another certificate of that hash is left: an empty file in the place of the
+  # excluded one (user_mark), or Android would not look at the next number.
+  for _rc_base in "$@"; do
+    [ -f "$_rc_dir/$_rc_base" ] && continue
+    for _rc_f in "$_rc_dir/${_rc_base%.*}".*; do
+      [ -s "$_rc_f" ] || continue
+      { true >"$_rc_dir/$_rc_base"; } 2>/dev/null
+      break
     done
   done
 

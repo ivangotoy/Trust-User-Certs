@@ -1024,7 +1024,7 @@ guard_blocked() {
 is_mounted() { grep -q " $1 " /proc/mounts 2>/dev/null; }
 
 # count_files <dir> - regular files that are not empty (an empty one in the
-# stage or the store is Android's mark for a removed certificate).
+# stage or the store is no certificate, it only keeps its number taken).
 count_files() {
   [ -d "$1" ] || {
     printf '0'
