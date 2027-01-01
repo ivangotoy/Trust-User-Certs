@@ -668,7 +668,7 @@ cert_live() { cert_in "$1" "$2" && { [ -n "$CMD_BASE64" ] || ! cert_is_excluded 
 # status_count <dir> <store> - the --status counts of one certificate dir:
 # _st_all files (without Android's empty marks, see user_mark), _st_excluded kept out by a rule, and of those in the store
 # _st_trusted under a name Android looks up and _st_badname under one it
-# never looks up (not trusted).
+# never looks up (not trusted). A cut file with a right name is in neither.
 status_count() {
   _st_all=0
   _st_trusted=0
@@ -682,11 +682,15 @@ status_count() {
       cert_excluded "$_st_f" && _st_excluded=$((_st_excluded + 1))
       continue
     fi
-    if cert_name_ok "$_st_f" && ! cert_gap "$_st_f" "$2" >/dev/null; then
-      _st_trusted=$((_st_trusted + 1))
-    else
-      _st_badname=$((_st_badname + 1))
-    fi
+    cert_name_ok "$_st_f"
+    case $? in
+      2) continue ;;
+      0) cert_gap "$_st_f" "$2" >/dev/null || {
+        _st_trusted=$((_st_trusted + 1))
+        continue
+      } ;;
+    esac
+    _st_badname=$((_st_badname + 1))
   done
   unset _st_f
 }

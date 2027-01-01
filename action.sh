@@ -179,12 +179,11 @@ else
         gap=""
         cert_name_ok "$f"
         ok=$?
+        [ "$ok" = 2 ] && continue # listed below
         if [ "$ok" = 0 ]; then gap=$(cert_gap "$f" "$store") || continue; fi
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
         h=$(cert_name_hash "$f")
-        if [ "$ok" = 2 ]; then
-          printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): is no whole certificate"
-        elif [ -z "$h" ]; then
+        if [ -z "$h" ]; then
           printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): is not named <subject_hash_old>.0"
         elif [ "$src" = custom ]; then
           printf '%s\n' "  $src ${f##*/}$(cn_of "$f"): rename it to $h.${gap:-0}"
@@ -197,7 +196,8 @@ else
   missing=$((want - st_trusted - st_bad + cwant - st_ctrusted - st_cbad))
   if [ "$st_mounted" = 1 ] && [ "$st_store" -gt 0 ] && [ "$missing" -gt 0 ]; then
     # Counted as in --status: not excluded by a rule and not in the store
-    # (another one can have its name there). Same subshell as for the wrong names.
+    # (another one can have its name there), or only a cut file is there. Same
+    # subshell as for the wrong names.
     (
       set +f
       unset IFS
@@ -206,10 +206,16 @@ else
       store=$(trust_store_dir)
       echo "Not in the trust store (apps do not trust these yet):"
       for f in "$CUSTOM_CERT_DIR"/* "$USER_CERT_DIR"/*; do
-        [ -f "$f" ] && ! user_mark "$f" && ! cert_in "$f" "$store" || continue
+        [ -f "$f" ] && ! user_mark "$f" || continue
+        why=""
+        if cert_in "$f" "$store"; then
+          cert_name_ok "$f"
+          [ $? = 2 ] || continue
+          why=": is no whole certificate"
+        fi
         cert_is_excluded "$f" "$store" && continue
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
-        printf '%s\n' "  $src ${f##*/}$(cn_of "$f")"
+        printf '%s\n' "  $src ${f##*/}$(cn_of "$f")$why"
       done
     )
   fi

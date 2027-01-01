@@ -242,6 +242,39 @@ module.exports = (p) => {
 J
 }
 
+# Its name is right, so nobody is sent to look for another one.
+test_cut_user_certificate_is_not_called_a_wrong_file_name() {
+  for sdk in 33 35; do
+    parts_dev "$sdk"
+    "$TUC_REAL_CP" "$TUC_REPO/action.sh" "$TUC_MOD/"
+    tc_none cut-der test >"$TUC_USER/$TEST_HASH.0"
+    tc_der other >"$TUC_USER/$OTHER_HASH.0"
+    parts_inject "SDK $sdk: inject"
+    tc_look
+    assert_eq "$(parts_st USER_CERTS)" 2 "SDK $sdk: USER_CERTS"
+    assert_eq "$(parts_st USER_TRUSTED)" 1 "SDK $sdk: USER_TRUSTED"
+    assert_eq "$(parts_st USER_BADNAME)" 0 "SDK $sdk: USER_BADNAME"
+    run_mod action.sh >"$TUC_ROOT/action.out"
+    assert_grep '^Status: PARTIAL - not every certificate is in the store$' "$TUC_ROOT/action.out" "SDK $sdk: state"
+    assert_no_grep '[Ww]rong file name' "$TUC_ROOT/action.out" "SDK $sdk: Action button"
+    assert_eq "$(sed -n '/^Not in the trust store/,/^[^ N]/p' "$TUC_ROOT/action.out" | grep -c '^  ')" 1 "SDK $sdk: certificates named"
+    assert_grep "^  user $TEST_HASH\\.0.*: is no whole certificate$" "$TUC_ROOT/action.out" "SDK $sdk: the cut one"
+  done
+}
+
+test_page_does_not_call_a_cut_user_certificate_a_wrong_file_name() {
+  late_node || return 0
+  parts_dev 35
+  tc_none cut-der test >"$TUC_USER/$TEST_HASH.0"
+  parts_inject
+  tc_page "page" <<'J'
+module.exports = (p) => {
+  p.is('status', p.el('statusValue').textContent, 'PARTIAL');
+  p.is('label', p.el('statusLabel').textContent, '0/1 user certs trusted');
+};
+J
+}
+
 # Android asks for .0, .1 and so on up to the first number that is not there.
 test_certificate_behind_a_file_that_is_none_is_still_found() {
   for sdk in 33 35; do
