@@ -1264,13 +1264,12 @@ function derParseCert(b64) {
   function parseRDN(data) {
     var fields = {}, pos = 0;
     while (pos < data.length) {
-      if (data[pos] !== 0x31) break;
       var s = derParseLen(data, pos + 1);
-      var setData = data.slice(s[1], s[1] + s[0]);
+      // Into the part, not past it: it may hold several fields (OU=IT+CN=Name).
+      if (data[pos] === 0x31) { pos = s[1]; continue; }
+      if (data[pos] !== 0x30) break;
+      var seqData = data.slice(s[1], s[1] + s[0]);
       pos = s[1] + s[0];
-      if (setData[0] !== 0x30) continue;
-      var q = derParseLen(setData, 1);
-      var seqData = setData.slice(q[1], q[1] + q[0]);
       if (seqData[0] !== 0x06) continue;
       var o = derParseLen(seqData, 1);
       var oidHex = Array.from(seqData.slice(o[1], o[1] + o[0])).map(hex2).join('');
@@ -1366,7 +1365,7 @@ async function refreshCerts(quiet) {
   if (key === _certsKey) return;
   _certsKey = key;
 
-  var lines = (raw || '').split('\n').filter(function (l) { return l.indexOf('|') > 0; });
+  var lines = (raw || '').split('\n').filter(function (l) { return l.indexOf('|') >= 0; });
   if (!lines.length) {
     list.innerHTML = '<div class="cert-empty">no user or custom certificates installed</div>';
     return;
@@ -1376,7 +1375,7 @@ async function refreshCerts(quiet) {
 
   lines.forEach(function (line) {
     var parts = line.split('|');
-    if (parts[0] === '+more') {
+    if (parts[0] === '+more' && parts.length === 3) {
       cards.push(
         '<div class="cert-card"><div class="cert-body">' +
         '<div class="cert-row">+ ' + esc(parts[2]) + ' more ' + esc(parts[1]) +
@@ -1385,7 +1384,8 @@ async function refreshCerts(quiet) {
       return;
     }
     if (parts.length < 4) return;
-    var name = parts[0], source = parts[1], state = parts[2], b64 = parts[3];
+    // From the end: only the name can hold a "|" itself.
+    var b64 = parts.pop(), state = parts.pop(), source = parts.pop(), name = parts.join('|');
     // g<n>: in the store, but Android stops at the missing number n before it.
     var gap = /^g(\d+)$/.exec(state);
     var trusted = state === '1' || !!gap;
