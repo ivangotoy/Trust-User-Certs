@@ -20,6 +20,11 @@ esac
 MODDIR=$(cd "$MODDIR" 2>/dev/null && pwd) || MODDIR="/data/adb/modules/trust-user-certs"
 SVC="$MODDIR/service.sh"
 
+# The lists below look into the store too. Without a way into the view of
+# process 1 the sync says so.
+. "$MODDIR/sh/common.sh"
+enter_init_view "$MODDIR/action.sh" "$@"
+
 # cn_of <file> - " (<common name>)" for a list line, or nothing (no CN, or
 # no tool to read it). Only in the listing subshells, which source common.sh.
 cn_of() { _cn=$(cert_cn "$1") && printf ' (%s)' "$_cn"; }
@@ -172,7 +177,10 @@ else
         [ -f "$f" ] && ! user_mark "$f" && cert_in "$f" "$store" || continue
         cert_is_excluded "$f" "$store" && continue
         gap=""
-        if cert_name_ok "$f"; then gap=$(cert_gap "$f" "$store") || continue; fi
+        cert_name_ok "$f"
+        ok=$?
+        [ "$ok" = 2 ] && continue # listed below
+        if [ "$ok" = 0 ]; then gap=$(cert_gap "$f" "$store") || continue; fi
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
         h=$(cert_name_hash "$f")
         if [ -z "$h" ]; then
@@ -187,8 +195,9 @@ else
   fi
   missing=$((want - st_trusted - st_bad + cwant - st_ctrusted - st_cbad))
   if [ "$st_mounted" = 1 ] && [ "$st_store" -gt 0 ] && [ "$missing" -gt 0 ]; then
-    # Counted as in --status: not excluded by a rule and no file of that name
-    # in the store. Same subshell as for the wrong names above.
+    # Counted as in --status: not excluded by a rule and not in the store
+    # (another one can have its name there), or only a cut file is there. Same
+    # subshell as for the wrong names.
     (
       set +f
       unset IFS
@@ -197,10 +206,16 @@ else
       store=$(trust_store_dir)
       echo "Not in the trust store (apps do not trust these yet):"
       for f in "$CUSTOM_CERT_DIR"/* "$USER_CERT_DIR"/*; do
-        [ -f "$f" ] && ! user_mark "$f" && ! cert_in "$f" "$store" || continue
+        [ -f "$f" ] && ! user_mark "$f" || continue
+        why=""
+        if cert_in "$f" "$store"; then
+          cert_name_ok "$f"
+          [ $? = 2 ] || continue
+          why=": is no whole certificate"
+        fi
         cert_is_excluded "$f" "$store" && continue
         if [ "${f%/*}" = "$CUSTOM_CERT_DIR" ]; then src=custom; else src=user; fi
-        printf '%s\n' "  $src ${f##*/}$(cn_of "$f")"
+        printf '%s\n' "  $src ${f##*/}$(cn_of "$f")$why"
       done
     )
   fi

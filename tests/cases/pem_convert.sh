@@ -124,14 +124,14 @@ test_android14_stock_der_cert_stays_der() {
   cmp -s "$TUC_APEX/$OTHER_HASH.0" "$TUC_ROOT/stock.der" || fail "the stock DER cert was changed"
 }
 
-# Android 13 and below store the files as they are; on 14+ a file that is
+# Android 13 and below store the files as they are; on 14+ a user file that is
 # neither PEM nor a DER certificate is not touched either.
 test_der_cert_kept_on_android13_and_junk_kept_on_14() {
   pemc_boot 33
   cmp -s "$TUC_SYS/$OTHER_HASH.0" "$TUC_ROOT/source.der" || fail "Android 13: the DER cert was changed"
   new_device 34
-  mkdir -p "$TUC_DATA/certs"
-  printf 'not a certificate\n' >"$TUC_DATA/certs/junk.0"
+  mkdir -p "$TUC_USER"
+  printf 'not a certificate\n' >"$TUC_USER/junk.0"
   run_mod post-fs-data.sh
   run_mod service.sh
   assert_eq "$(cat "$TUC_APEX/junk.0" 2>/dev/null)" "not a certificate" "Android 14: the junk file is stored as it is"

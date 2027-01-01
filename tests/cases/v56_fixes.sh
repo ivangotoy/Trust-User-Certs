@@ -240,11 +240,11 @@ test_log_level_0_writes_errors_only() {
 test_blank_in_a_name_hides_no_change() {
   new_device 34
   mkdir -p "$TUC_DATA/certs"
-  cp "$TUC_REPO/tests/fixtures/test-ca.pem" "$TUC_DATA/certs/$TEST_HASH.0"
-  cp "$TUC_REPO/tests/fixtures/test-ca.pem" "$TUC_DATA/certs/copy  * $TEST_HASH.0"
+  cp "$TUC_REPO/tests/fixtures/renewed-ca-old.pem" "$TUC_DATA/certs/$TEST_HASH.0"
+  cp "$TUC_REPO/tests/fixtures/renewed-ca-old.pem" "$TUC_DATA/certs/copy  * $TEST_HASH.0"
   v56_boot
   for n in "$TEST_HASH.0" "copy  * $TEST_HASH.0"; do
-    tr A B <"$TUC_REPO/tests/fixtures/test-ca.pem" >"$TUC_DATA/certs/$n"
+    cat "$TUC_REPO/tests/fixtures/renewed-ca-new.pem" >"$TUC_DATA/certs/$n"
     run_mod service.sh --sync >/dev/null
     cmp -s "$TUC_DATA/certs/$n" "$TUC_APEX/$n" || fail "changed '$n' not copied"
   done

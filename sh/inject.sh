@@ -162,7 +162,7 @@ cert_has() {
   grep -q -- "$1" "$2" 2>/dev/null && return 0
   [ -n "$CMD_BASE64" ] || return 1
   grep -q -- '-----BEGIN' "$2" 2>/dev/null || return 1
-  pem_cert "$2" | grep -v -- '-----' | tr -d '\r' |
+  pem_cert "$2" | grep -v -- '-----' | tr -d '\r \t' |
     $CMD_BASE64 -d 2>/dev/null | grep -q -- "$1"
 }
 
@@ -170,7 +170,7 @@ cert_has() {
 # file joined, or a DER file encoded. rc 1 for that without a base64 tool.
 cert_b64() {
   if grep -q -- '-----BEGIN' "$1" 2>/dev/null; then
-    pem_cert "$1" | grep -v -- '-----' | tr -d '\r\n'
+    pem_cert "$1" | grep -v -- '-----' | tr -d '\r\n \t'
   else
     [ -n "$CMD_BASE64" ] || return 1
     $CMD_BASE64 <"$1" 2>/dev/null | tr -d '\r\n'
@@ -179,12 +179,27 @@ cert_b64() {
 
 # cert_same <a> <b> - the same certificate: the same bytes, the same first
 # certificate (the store has only that of a PEM file), or one is the PEM form
-# of the other (Android 14+ stores a DER user certificate as PEM).
+# of the other (Android 14+ stores a DER user certificate as PEM). rc 1 for
+# another one, 2 if neither cmp nor base64 can tell.
 cert_same() {
-  cmp -s "$1" "$2" 2>/dev/null && return 0
-  _cs_a=$(cert_b64 "$1") && [ -n "$_cs_a" ] && [ "$_cs_a" = "$(cert_b64 "$2")" ]
+  cmp -s "$1" "$2" 2>/dev/null
   _cs_rc=$?
-  unset _cs_a
+  case "$_cs_rc" in
+    0) return 0 ;;
+    1) ;;
+    *) _cs_rc=2 ;;
+  esac
+  if _cs_a=$(cert_b64 "$1"); then
+    if ! _cs_b=$(cert_b64 "$2"); then
+      _cs_rc=2
+    elif [ -n "$_cs_a" ]; then
+      [ "$_cs_a" = "$_cs_b" ]
+      _cs_rc=$?
+    fi
+  elif cert_b64 "$2" >/dev/null; then
+    _cs_rc=2 # DER against PEM; of two DER files cmp's word stands
+  fi
+  unset _cs_a _cs_b
   return "$_cs_rc"
 }
 
@@ -234,9 +249,10 @@ remove_conflicting_certs() {
       [ -f "$_rc_f" ] || continue
       _rc_base="${_rc_f##*/}"
       cert_in "$_rc_f" "$_rc_dir" || continue
-      # A custom certificate of the same name is the staged one: it is
-      # judged in its own pass.
-      [ "$_rc_src" = "$USER_CERT_DIR" ] && cert_in "$CUSTOM_CERT_DIR/$_rc_base" "$CUSTOM_CERT_DIR" && continue
+      # Without the tools to tell, a custom certificate of the same name is
+      # taken for the staged one: it is judged in its own pass.
+      [ "$_rc_src" = "$USER_CERT_DIR" ] && cert_in "$CUSTOM_CERT_DIR/$_rc_base" "$CUSTOM_CERT_DIR" &&
+        ! cert_same "$_rc_f" "$_rc_dir/$_rc_base" && continue
       if _rc_pat=$(rule_subject_match "$_rc_f"); then
         rm -f "$_rc_dir/$_rc_base" 2>/dev/null
         log_info "Excluded by subject '$_rc_pat': $_rc_base"
@@ -314,8 +330,8 @@ cert_excluded() {
 # the store holds another certificate under its name, such as the stock one
 # it shadowed; its PEM form is the same certificate) and matched by the rules
 # themselves. The stage is not read: a sync may be rebuilding it, and it is
-# older than a certificate added since the last sync. --status, --certs and
-# the Action button count with this.
+# older than a certificate added since the last sync. The Action button counts
+# with this; --status and --certs ask cert_in first (cert_live).
 cert_is_excluded() {
   { [ ! -f "$2/${1##*/}" ] || ! cert_same "$1" "$2/${1##*/}"; } && cert_excluded "$1"
 }
@@ -358,18 +374,28 @@ copy_custom_certs() {
       log_warn "Custom cert '$_cc_base' holds a private key and no certificate - left out"
       continue
     fi
-    if ! cert_name_ok "$_cc_f"; then
+    cert_name_ok "$_cc_f"
+    _cc_rc=$?
+    if [ "$_cc_rc" = 1 ]; then
       _cc_hash=$(cert_name_hash "$_cc_f")
+      _cc_rc=$?
       if [ -n "$_cc_hash" ]; then
         log_warn "Custom cert '$_cc_base' has the wrong file name - Android ignores it, rename it to $_cc_hash.0"
-      else
+      elif [ "$_cc_rc" != 2 ]; then
         log_warn "Custom cert '$_cc_base' is not named <subject_hash_old>.0 - Android ignores it"
       fi
+    fi
+    if [ "$_cc_rc" = 2 ]; then
+      log_warn "Custom cert '$_cc_base' is no whole certificate (PEM or DER) - left out"
+      # An empty file in its place, as Android's own mark (user_mark): without
+      # one Android would not look at the next number.
+      [ -f "$_cc_dst/$_cc_base" ] || { true >"$_cc_dst/$_cc_base"; } 2>/dev/null
+      continue
     fi
     [ "$(grep -c -- "-----BEGIN $PEM_CERT" "$_cc_f" 2>/dev/null)" -gt 1 ] 2>/dev/null &&
       log_warn "Custom cert '$_cc_base' holds more than one certificate - only the first one is used, put each into its own file"
     if ! stage_file "$_cc_f" "$_cc_dst"; then
-      unset _cc_dst _cc_f _cc_base _cc_hash
+      unset _cc_dst _cc_f _cc_base _cc_hash _cc_rc
       return 1
     fi
   done
@@ -383,7 +409,7 @@ copy_custom_certs() {
   done
 
   log_debug "Custom certs staged from $CUSTOM_CERT_DIR"
-  unset _cc_dst _cc_f _cc_base _cc_hash
+  unset _cc_dst _cc_f _cc_base _cc_hash _cc_rc
   return 0
 }
 
@@ -647,8 +673,15 @@ store_fill() {
 }
 
 # ── Verification ──────────────────────────────────────────────────────────────
-# Every user certificate must be visible in the live store, and the store must
-# not be smaller than the base system set. Without this the module used to
+# _vi_same <name> - the store's file is the stage's; without cmp, is there.
+_vi_same() {
+  [ -f "$_vi_store/$1" ] || return 1
+  cmp -s "$CERT_STAGE/$1" "$_vi_store/$1" 2>/dev/null
+  [ $? != 1 ]
+}
+
+# Every staged user certificate must be visible in the live store, and the store
+# must not be smaller than the base system set. Without this the module used to
 # report success even when every single mount had failed.
 # On Android 14+ an overlay missing in a zygote or in system_server is mounted
 # there first (ns_heal); refreshing the files alone never reached it.
@@ -666,7 +699,7 @@ verify_inject() {
       # purpose - they must not count as a verification failure.
       cert_in "$_vi_f" "$CERT_STAGE" || continue
       _vi_users=$((_vi_users + 1))
-      [ -f "$_vi_store/${_vi_f##*/}" ] && _vi_found=$((_vi_found + 1))
+      _vi_same "${_vi_f##*/}" && _vi_found=$((_vi_found + 1))
     done
   fi
 
@@ -679,7 +712,7 @@ verify_inject() {
       [ -f "$_vi_f" ] || continue
       cert_in "$_vi_f" "$CERT_STAGE" || continue
       _vi_cust=$((_vi_cust + 1))
-      [ -f "$_vi_store/${_vi_f##*/}" ] && _vi_cfound=$((_vi_cfound + 1))
+      _vi_same "${_vi_f##*/}" && _vi_cfound=$((_vi_cfound + 1))
     done
   fi
   _vi_ctext=""

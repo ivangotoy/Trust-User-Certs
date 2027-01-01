@@ -73,7 +73,7 @@ WATCH_MASK="nwdmyDM"     # cert dirs: create, close_write, delete, moves, self
 WATCH_PARENT_MASK="nydm" # parent: cacerts-added created / deleted / moved
 WATCH_DEBOUNCE=2         # s of quiet after the last event before syncing
 WATCH_MAX_DELAY=10       # s - sync anyway if events never stop
-WATCH_TICK=60            # s - idle wake-up to health-check inotifyd; pause of a boot start without room for its lock or pid
+WATCH_TICK=60            # s - idle wake-up to health-check inotifyd; pause of a boot start that cannot store its lock or pid
 WATCH_RESTART_MAX=5      # unexpected inotifyd deaths allowed ...
 WATCH_RESTART_WINDOW=600 # ... within this many seconds, then poll mode
 POLL_INTERVAL=30         # s between poll-mode fingerprints
@@ -168,27 +168,35 @@ ba" "$1" 2>/dev/null
 # goes into the store, which every app can read.
 key_only() { grep -q -- '-----.*PRIVATE KEY' "$1" 2>/dev/null && [ -z "$(pem_cert "$1")" ]; }
 
-# cert_in <file> <dir> - the stage or store <dir> has a file of that name. For
-# a key_only file that is another certificate, such as the stock one.
-cert_in() { [ -f "$2/${1##*/}" ] && ! key_only "$1"; }
+# cert_in <file> <dir> - the stage or store <dir> has this certificate under
+# that name (cert_same in inject.sh), not another one or Android's empty mark.
+# Without the tools to compare them the name decides.
+cert_in() {
+  [ -s "$2/${1##*/}" ] || return 1
+  cert_same "$1" "$2/${1##*/}"
+  [ $? != 1 ] && ! key_only "$1"
+}
 
 # cert_name_hash <file> - prints the OpenSSL subject_hash_old of a PEM or DER
 # certificate (the <hash> Android expects in the file name <hash>.<n>): the
 # first 4 bytes of MD5 over the DER subject, little-endian. Prints nothing and
-# returns 1 if the file is not a certificate or a tool is missing.
+# returns 2 if the file is no whole certificate, 1 if that cannot be told (a
+# tool is missing or failed, or the file cannot be read).
 cert_name_hash() {
   [ -n "$CMD_OD" ] && [ -n "$CMD_AWK" ] && [ -n "$CMD_MD5SUM" ] || return 1
   [ -f "$1" ] || return 1
   if grep -q -- '-----BEGIN' "$1" 2>/dev/null; then
     [ -n "$CMD_BASE64" ] || return 1
     _ch_esc=$(pem_cert "$1" | grep -v -- '-----' |
-      tr -d '\r' | $CMD_BASE64 -d 2>/dev/null | $CMD_OD -An -v -tx1 2>/dev/null | _cert_subject_esc)
+      tr -d '\r \t' | $CMD_BASE64 -d 2>/dev/null | $CMD_OD -An -v -tx1 2>/dev/null | _cert_subject_esc)
   else
     _ch_esc=$($CMD_OD -An -v -tx1 "$1" 2>/dev/null | _cert_subject_esc)
   fi
+  _ch_rc=$? # that of awk
   [ -n "$_ch_esc" ] || {
+    [ "$_ch_rc" = 0 ] && cat "$1" >/dev/null 2>&1 && _ch_rc=2 || _ch_rc=1
     unset _ch_esc
-    return 1
+    return "$_ch_rc"
   }
   # shellcheck disable=SC2059 # the format is a string of \ooo escapes only
   _ch_md5=$(printf "$_ch_esc" | $CMD_MD5SUM 2>/dev/null)
@@ -216,8 +224,9 @@ cert_name_hash() {
 }
 
 # cert_name_ok <file> - true if Android can find the certificate by its file
-# name: <subject_hash_old>.<n>. If the hash cannot be computed (a tool is
-# missing), only the shape of the name is checked.
+# name: <subject_hash_old>.<n>. rc 2 for a name of that shape whose file is no
+# whole certificate. If the hash cannot be computed (a tool is missing), only
+# the shape of the name is checked.
 cert_name_ok() {
   _cn_base="${1##*/}"
   case "$_cn_base" in
@@ -233,12 +242,12 @@ cert_name_ok() {
       return 1
       ;;
   esac
-  _cn_hash=$(cert_name_hash "$1") || {
-    unset _cn_base _cn_hash
-    return 0
-  }
-  [ "${_cn_base%%.*}" = "$_cn_hash" ]
+  _cn_hash=$(cert_name_hash "$1")
   _cn_rc=$?
+  case "$_cn_rc" in
+    0) [ "${_cn_base%%.*}" = "$_cn_hash" ] || _cn_rc=1 ;;
+    1) _cn_rc=0 ;;
+  esac
   unset _cn_base _cn_hash
   return "$_cn_rc"
 }
@@ -252,7 +261,7 @@ cert_cn() {
   if grep -q -- '-----BEGIN' "$1" 2>/dev/null; then
     [ -n "$CMD_BASE64" ] || return 1
     _ccn=$(pem_cert "$1" | grep -v -- '-----' |
-      tr -d '\r' | $CMD_BASE64 -d 2>/dev/null | $CMD_OD -An -v -tx1 2>/dev/null | _cert_subject_esc cn)
+      tr -d '\r \t' | $CMD_BASE64 -d 2>/dev/null | $CMD_OD -An -v -tx1 2>/dev/null | _cert_subject_esc cn)
   else
     _ccn=$($CMD_OD -An -v -tx1 "$1" 2>/dev/null | _cert_subject_esc cn)
   fi
@@ -291,7 +300,8 @@ cert_gap() {
 user_mark() { [ "${1%/*}" = "$USER_CERT_DIR" ] && [ -f "$1" ] && [ ! -s "$1" ]; }
 
 # Reads `od -tx1` output of a DER certificate and prints its subject
-# (the whole DER element) as printf \ooo escapes, or nothing.
+# (the whole DER element) as printf \ooo escapes, or nothing if there is none
+# or the certificate is cut short.
 # _cert_subject_esc cn - prints the subject's first CN instead (cert_cn).
 _cert_subject_esc() {
   $CMD_AWK -v cn="${1:-}" '
@@ -310,7 +320,7 @@ _cert_subject_esc() {
     END {
       BAD = 0
       if (n < 16 || B[0] != 48) exit
-      hdr(0); if (BAD) exit
+      hdr(0); if (BAD || (cn == "" && C + L > n)) exit
       p = C
       if (B[p] != 48) exit
       hdr(p); if (BAD) exit
@@ -539,6 +549,23 @@ ns_run() {
 # ns_has_mount <pid> <dir> - <dir> is a mount point in that process's namespace.
 ns_has_mount() { grep -q " $2 " "$PROC_DIR/$1/mountinfo" 2>/dev/null; }
 
+# enter_init_view <script> [args] - a root shell can have a mount view of its own
+# (the default of su is that of the calling app): what it mounts no other app
+# sees. There the script starts again in the view of process 1. Returns 0 in that
+# view already, or if a link cannot be read, and 1 if there is no way into it.
+enter_init_view() {
+  _iv_own=$(readlink "$PROC_DIR/self/ns/mnt" 2>/dev/null)
+  _iv_init=$(readlink "$PROC_DIR/1/ns/mnt" 2>/dev/null)
+  [ -n "$_iv_own" ] && [ -n "$_iv_init" ] && [ "$_iv_own" != "$_iv_init" ] || return 0
+  # Tried with true: a failed exec would end the script. TUC_MOVED: an nsenter
+  # that changes nothing must not start it again without end.
+  [ -n "$CMD_NSENTER" ] && [ -z "${TUC_MOVED:-}" ] &&
+    $CMD_NSENTER --mount="$PROC_DIR/1/ns/mnt" -- true 2>/dev/null || return 1
+  export TUC_MOVED=1
+  # The shell of the boot (busybox ash), as in cmd_watch_start.
+  exec $CMD_NSENTER --mount="$PROC_DIR/1/ns/mnt" -- ${BUSYBOX:+"$BUSYBOX"} sh "$@"
+}
+
 # pids_with_stacked_mount <dir> <pid>... - those with more than one mount on
 # <dir>: one grep -c over all their mountinfo files.
 pids_with_stacked_mount() {
@@ -641,9 +668,16 @@ pid_is() {
   grep -q -F -- "$2" "/proc/$1/cmdline" 2>/dev/null
 }
 
-# pid_text <file> - what <file> holds. A lock taken on a full /data has its pid
-# as the target of a link (lock_acquire).
+# pid_text <file> - what <file> holds. On a full /data a pid is the target of a
+# link (lock_acquire, write_pid_file).
 pid_text() { cat "$1" 2>/dev/null || readlink "$1" 2>/dev/null; }
+
+# write_pid_file <file> <pid> - as a link where no block is left for a file. An old
+# link goes first, it would be written through.
+write_pid_file() {
+  rm -f "$1" 2>/dev/null
+  { echo "$2" >"$1" || { rm -f "$1" && ln -s "$2" "$1"; }; } 2>/dev/null
+}
 
 # read_pid_file <file> - prints the number in <file>, or 0.
 read_pid_file() {

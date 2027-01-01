@@ -110,7 +110,7 @@ ev_start_inotifyd() {
   fi
   "$BUSYBOX" inotifyd - "$@" >&3 2>"$WATCH_ERR_FILE" &
   EV_PID=$!
-  echo "$EV_PID" >"$INOTIFYD_PID_FILE"
+  write_pid_file "$INOTIFYD_PID_FILE" "$EV_PID"
   # A bad path makes inotifyd exit at once; a real check beats any guess.
   sleep 1
   if pid_alive "$EV_PID"; then
@@ -337,9 +337,9 @@ poll_loop() {
 }
 
 # ── The watcher itself ────────────────────────────────────────────────────────
-# run_watcher [boot] - with "boot" a start that cannot make its lock or write its
-# number (a full /data) waits until it can; without, it gives up as the caller
-# waits for it.
+# run_watcher [boot] - with "boot" a start that cannot make its lock or store its
+# number (a /data so full that not even a link fits) waits until it can; without,
+# it gives up as the caller waits for it.
 run_watcher() {
   # At boot this runs long after the script read its config.
   _load_log_level
@@ -372,10 +372,8 @@ run_watcher() {
       fi
       [ "$_rw_moved" = 1 ] || daemon_detach
       _rw_moved=1
-      # Without its number there nothing could ever stop it. On a full /data that
-      # goes into a link, as in lock_acquire; an old link would be written through.
-      rm -f "$WATCH_PID_FILE" 2>/dev/null
-      { echo "$$" >"$WATCH_PID_FILE" || { rm -f "$WATCH_PID_FILE" && ln -s "$$" "$WATCH_PID_FILE"; }; } 2>/dev/null && break
+      # Without its number there nothing could ever stop it.
+      write_pid_file "$WATCH_PID_FILE" "$$" && break
       lock_release "$WATCH_LOCK"
       _rw_no=$WATCH_PID_FILE
     elif [ -d "$WATCH_LOCK" ]; then
@@ -662,10 +660,15 @@ cmd_config() {
   return 0
 }
 
+# cert_live <file> <store> - the store has this certificate. Asked before the
+# rules, which cost more. Without base64 cert_in may know only the name, which
+# can be that of the stock one under an excluded one: then the rules come first.
+cert_live() { cert_in "$1" "$2" && { [ -n "$CMD_BASE64" ] || ! cert_is_excluded "$1" "$2"; }; }
+
 # status_count <dir> <store> - the --status counts of one certificate dir:
 # _st_all files (without Android's empty marks, see user_mark), _st_excluded kept out by a rule, and of those in the store
 # _st_trusted under a name Android looks up and _st_badname under one it
-# never looks up (not trusted).
+# never looks up (not trusted). A cut file with a right name is in neither.
 status_count() {
   _st_all=0
   _st_trusted=0
@@ -675,16 +678,19 @@ status_count() {
   for _st_f in "$1"/*; do
     [ -f "$_st_f" ] && ! user_mark "$_st_f" || continue
     _st_all=$((_st_all + 1))
-    if cert_is_excluded "$_st_f" "$2"; then
-      _st_excluded=$((_st_excluded + 1))
+    if ! cert_live "$_st_f" "$2"; then
+      cert_excluded "$_st_f" && _st_excluded=$((_st_excluded + 1))
       continue
     fi
-    cert_in "$_st_f" "$2" || continue
-    if cert_name_ok "$_st_f" && ! cert_gap "$_st_f" "$2" >/dev/null; then
-      _st_trusted=$((_st_trusted + 1))
-    else
-      _st_badname=$((_st_badname + 1))
-    fi
+    cert_name_ok "$_st_f"
+    case $? in
+      2) continue ;;
+      0) cert_gap "$_st_f" "$2" >/dev/null || {
+        _st_trusted=$((_st_trusted + 1))
+        continue
+      } ;;
+    esac
+    _st_badname=$((_st_badname + 1))
   done
   unset _st_f
 }
@@ -766,9 +772,10 @@ cmd_status() {
 # cards again only then. Empty without md5sum (it then reads them every time).
 certs_id() {
   [ -n "$CMD_MD5SUM" ] || return 0
-  # One stat for everything: --status runs on a timer in the WebUI.
+  # One stat for everything: --status runs on a timer in the WebUI. %Z, not
+  # %Y: a file replaced by one of the same size can keep its old mtime.
   if [ -n "$CMD_STAT" ]; then
-    _ci=$($CMD_STAT -c '%n %Y %s' "$USER_CERT_DIR" "$USER_CERT_DIR"/* \
+    _ci=$($CMD_STAT -c '%n %Z %s' "$USER_CERT_DIR" "$USER_CERT_DIR"/* \
       "$CUSTOM_CERT_DIR" "$CUSTOM_CERT_DIR"/* "$1" "$1"/* \
       "$EXCLUDE_HASH_FILE" "$EXCLUDE_SUBJ_FILE" 2>/dev/null | $CMD_MD5SUM 2>/dev/null)
   else
@@ -795,10 +802,10 @@ cmd_certs() {
       _n=$((_n + 1))
       [ "$_n" -gt "$CERTS_MAX" ] && continue
       _base="${_f##*/}"
-      if cert_is_excluded "$_f" "$_store"; then
-        _t=x
-      elif cert_in "$_f" "$_store"; then
+      if cert_live "$_f" "$_store"; then
         if _t=$(cert_gap "$_f" "$_store"); then _t="g$_t"; else _t=1; fi
+      elif cert_excluded "$_f"; then
+        _t=x
       else
         _t=0
       fi
@@ -836,6 +843,10 @@ cmd_clear_log() {
 
 # ── Boot flow ─────────────────────────────────────────────────────────────────
 boot_flow() {
+  # KernelSU loaded with Android already up runs no post-fs-data.sh. Asked before
+  # any wait: in a soft restart that stage did run, and may have blocked the boot.
+  _late=0
+  [ "${KSU_LATE_LOAD:-}" = 1 ] && [ "$(getprop sys.boot_completed 2>/dev/null)" = 1 ] && _late=1
   log_rotate
   log_sep "service.sh boot (SDK $SDK)"
   log_tools
@@ -851,10 +862,11 @@ boot_flow() {
     log_warn "Zygote not seen after ${_z}s - continuing"
   fi
 
-  # Android >= 14: the injection deferred by post-fs-data.sh happens here.
+  # Android >= 14: the injection deferred by post-fs-data.sh happens here, and
+  # after a late load that of every version.
   # This block MUST run before the LIVE_SYNC check below - in v2 the early
   # `exit 0` for a disabled Live Sync also skipped the injection entirely.
-  if [ "$SDK" -ge 34 ]; then
+  if [ "$SDK" -ge 34 ] || [ "$_late" = 1 ]; then
     if guard_blocked; then
       log_error "Deferred inject skipped - bootloop guard is active"
     else
@@ -867,7 +879,7 @@ boot_flow() {
       else
         log_warn "No sync lock (held for 20 s, or is /data full?) - deferred inject runs without it"
       fi
-      if inject_high; then
+      if inject_full; then
         log_info "Deferred inject complete"
       else
         log_error "Deferred inject failed"
@@ -880,8 +892,12 @@ boot_flow() {
   # Reaching late_start with a booted system is the only honest signal that the
   # current injection did not put the device into a bootloop. A boot that the
   # guard blocked injected nothing, so it proves nothing: the counter stays
-  # until it is reset by hand.
-  if wait_for_prop sys.boot_completed 1 180; then
+  # until it is reset by hand. A slow phone gets 30 minutes: one in a boot loop
+  # restarts long before.
+  if wait_for_prop sys.boot_completed 1 180 || {
+    log_warn "sys.boot_completed is not 1 after 180 s - still waiting"
+    wait_for_prop sys.boot_completed 1 1620
+  }; then
     sleep "$SETTLE_SECONDS"
     if guard_blocked; then
       log_warn "Boot completed with the bootloop guard active - fail counter left at $(read_fail_count) until it is reset"
@@ -923,6 +939,26 @@ usage() {
 }
 
 # ── Dispatch ──────────────────────────────────────────────────────────────────
+# to_init_view <arguments> - what mounts, or shows what the apps see, runs in the
+# view of process 1 (enter_init_view). --watch-start and --config start a --watch.
+# The boot flow stays: a root manager's daemon may have a view of its own.
+to_init_view() {
+  case "$1" in
+    --force-inject | --sync | --live-sync-trigger | --watch | --status | --certs) ;;
+    *) return 0 ;;
+  esac
+  enter_init_view "$MODDIR/service.sh" "$@" && return 0
+  # Reading still works from here.
+  case "$1" in --status | --certs) return 0 ;; esac
+  # Under the title action.sh looks for, at every log level.
+  LOG_SEP_DUE="Manual sync"
+  _tv_no="This root shell has a mount view of its own and cannot enter that of process 1 (nsenter is missing or was refused) - nothing done, as no other app would see it"
+  log_error "$_tv_no"
+  printf '%s\n' "$_tv_no" "rc=1"
+  exit 1
+}
+to_init_view "$@"
+
 case "$1" in
   --status) cmd_status ;;
   --certs) cmd_certs ;;

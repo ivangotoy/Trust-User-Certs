@@ -161,10 +161,10 @@ parts_store() {
     { parts_block "$PARTS_KEY"; parts_relabel "TRUSTED CERTIFICATE" test; parts_fix other; } >"$CERTS/label-trusted.pem"
     { parts_block "CERTIFICATE REQUEST"; parts_fix test; } >"$CERTS/request-certificate.pem"
     { parts_block "NEW CERTIFICATE REQUEST"; parts_block "$PARTS_KEY"; } >"$CERTS/request-key.pem"
-    printf '<!DOCTYPE html>\n<html><body>404 Not Found</body></html>\n' >"$CERTS/none-web-page.pem"
-    printf '\060\202\001\000\002\001\003\060\000\377\200made up' >"$CERTS/none-binary.p12"
-    parts_block "PUBLIC KEY" >"$CERTS/none-public-key.pem"
-    parts_block "CERTIFICATE REQUEST" >"$CERTS/none-request.pem"
+    printf '<!DOCTYPE html>\n<html><body>404 Not Found</body></html>\n' >"$TUC_USER/none-web-page.pem"
+    printf '\060\202\001\000\002\001\003\060\000\377\200made up' >"$TUC_USER/none-binary.p12"
+    parts_block "PUBLIC KEY" >"$TUC_USER/none-public-key.pem"
+    parts_block "CERTIFICATE REQUEST" >"$TUC_USER/none-request.pem"
     for _k in test other; do
       if [ "$_k" = test ]; then _f="$TUC_USER/$TEST_HASH"; else _f="$CERTS/$OTHER_HASH"; fi
       parts_fix "$_k" >"$_f.0"
@@ -557,11 +557,12 @@ test_plain_pem_files_arrive_without_a_tool() {
   done
 }
 
+# In the user folder: what else is there is Android's own matter.
 test_files_without_certificate_or_key_are_stored_as_before() {
   for sdk in 33 34; do
     parts_store "$sdk"
     for f in none-web-page.pem none-binary.p12 none-public-key.pem none-request.pem; do
-      cmp -s "$CERTS/$f" "$STORE/$f" || fail "SDK $sdk: $f is not the same in the store"
+      cmp -s "$TUC_USER/$f" "$STORE/$f" || fail "SDK $sdk: $f is not the same in the store"
     done
   done
 }
