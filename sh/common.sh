@@ -37,8 +37,8 @@ EXCLUDE_SUBJ_FILE="$DATA_DIR/exclude_subjects"
 
 CERT_STAGE="$DATA_DIR/cert_stage"
 BASE_CERT_DIR="$DATA_DIR/base_certs"
-# Fingerprint of the user/custom certificates the trust store was last built
-# from (stage_certs, verify_inject). Missing: the last build did not succeed.
+# Names, times, sizes and content of the user/custom certificates the trust store
+# was last built from (sync_state, verify_inject). Missing: the last build did not succeed.
 SYNC_STATE_FILE="$DATA_DIR/last_sync_state"
 
 # Root-only drop-in dir for manually added certificates.

@@ -113,6 +113,21 @@ poll_fingerprint() {
   fi
 }
 
+# sync_state - what the trust store is built from: the fingerprint and, with
+# md5sum, the content, as another certificate can have the same size and time.
+# Read at a sync and a watcher start only. A link in the user dir is not staged.
+sync_state() {
+  poll_fingerprint
+  [ -n "$CMD_MD5SUM" ] || return 0
+  set --
+  for _sy_f in "$USER_CERT_DIR"/* "$CUSTOM_CERT_DIR"/*; do
+    [ -f "$_sy_f" ] || continue
+    [ "${_sy_f%/*}" = "$USER_CERT_DIR" ] && [ -L "$_sy_f" ] && continue
+    set -- "$@" "$_sy_f"
+  done
+  [ $# -eq 0 ] || $CMD_MD5SUM "$@" 2>/dev/null
+}
+
 # change_missed - true if the certificates changed after the trust store was
 # last built (Live Sync was off, or the watcher had not started yet), or that
 # build failed. Only for an overlay that is mounted: a starting watcher
@@ -120,7 +135,7 @@ poll_fingerprint() {
 change_missed() {
   guard_blocked && return 1
   is_mounted "$(trust_store_dir)" || return 1
-  [ "$(cat "$SYNC_STATE_FILE" 2>/dev/null)" != "$(poll_fingerprint)" ]
+  [ "$(cat "$SYNC_STATE_FILE" 2>/dev/null)" != "$(sync_state)" ]
 }
 
 # ── Pristine snapshot of the OS trust store ───────────────────────────────────
@@ -436,7 +451,7 @@ stage_certs() {
   # Taken before anything is read, so a change made meanwhile differs from
   # it. Kept only once verify_inject finds the store right.
   rm -f "$SYNC_STATE_FILE" 2>/dev/null
-  SYNC_STATE=$(poll_fingerprint)
+  SYNC_STATE=$(sync_state)
 
   refresh_base_certs || return 1
 

@@ -777,10 +777,11 @@ cmd_status() {
 # cards again only then. Empty without md5sum (it then reads them every time).
 certs_id() {
   [ -n "$CMD_MD5SUM" ] || return 0
-  # One stat for everything: --status runs on a timer in the WebUI. %Z, not
-  # %Y: a file replaced by one of the same size can keep its old mtime.
+  # One stat for everything: --status runs on a timer in the WebUI. %z, not
+  # %Y: a file replaced by one of the same size can keep its old mtime. Not %Z:
+  # that has no fraction of a second. TZ: %z is local time.
   if [ -n "$CMD_STAT" ]; then
-    _ci=$($CMD_STAT -c '%n %Z %s' "$USER_CERT_DIR" "$USER_CERT_DIR"/* \
+    _ci=$(TZ=UTC0 $CMD_STAT -c '%n %z %s' "$USER_CERT_DIR" "$USER_CERT_DIR"/* \
       "$CUSTOM_CERT_DIR" "$CUSTOM_CERT_DIR"/* "$1" "$1"/* \
       "$EXCLUDE_HASH_FILE" "$EXCLUDE_SUBJ_FILE" 2>/dev/null | $CMD_MD5SUM 2>/dev/null)
   else
