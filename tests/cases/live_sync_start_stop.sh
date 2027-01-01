@@ -361,6 +361,13 @@ lw_inotifyds() {
   for _li_p in $(cat "$TUC_ROOT/ino.pids"); do ws_alive "$_li_p" && _li_n=$((_li_n + 1)); done
   echo "$_li_n"
 }
+# lw_ino <number> <text> - so many are there. An ended one may take a moment: as
+# a script under mksh it acts on a signal only after its pause. One that was not
+# ended stays for a minute, longer than lw_until waits.
+lw_ino() {
+  [ "$1" != 0 ] || lw_until '[ "$(lw_inotifyds)" = 0 ]' "$2: one does not end"
+  assert_eq "$(lw_inotifyds)" "$1" "$2"
+}
 lw_cfg() { sed -n 's/^LIVE_SYNC=//p' "$TUC_DATA/config"; }
 lw_st() { lw_run look --status | sed -n "s/^$1=//p"; }
 
@@ -425,11 +432,11 @@ lw_again() {
   lw_boot b
   lw_one "after the second run" "$LW_PID"
   ws_alive "$a" && fail "the watcher of the first run is still there"
-  [ "$1" = poll ] || assert_eq "$(lw_inotifyds)" 1 "inotifyd processes"
+  [ "$1" = poll ] || lw_ino 1 "inotifyd processes"
   assert_eq "$(lw_st WATCHER)" running "status"
   assert_eq "$(lw_line off --config LIVE_SYNC 0)" "watcher=stopped rc=0 " "off"
   lw_none "after off"
-  assert_eq "$(lw_inotifyds)" 0 "inotifyd processes after off"
+  lw_ino 0 "inotifyd processes after off"
 }
 test_boot_scripts_run_again_leave_one_watcher() { lw_row lw_again events poll; }
 
@@ -442,7 +449,7 @@ lw_again_and_uninstall() {
   # One left behind would see the certificates change and mount the overlay.
   run_uninstall
   lw_none "after the uninstall"
-  assert_eq "$(lw_inotifyds)" 0 "inotifyd processes"
+  lw_ino 0 "inotifyd processes"
   assert_no_grep " $TUC_SYS " "$TUC_MOUNTS" "overlay"
   assert_no_file "$TUC_DATA" "data folder"
 }
@@ -669,7 +676,7 @@ lw_off_end() { # <removed|added> <text>
   assert_eq "$(lw_st WATCHER)" disabled "$2: status"
   assert_eq "$(stat_of LIVESYNC_STATUS)" stopped "$2: state in the stats"
   assert_eq "$(ls "$TUC_DATA/locks")" "" "$2: locks left"
-  assert_eq "$(lw_inotifyds)" 0 "$2: inotifyd processes"
+  lw_ino 0 "$2: inotifyd processes"
   assert_no_file "$TUC_DATA/watch.fifo" "$2: event pipe"
 }
 
@@ -796,7 +803,7 @@ lw_off_hangs() {
   [ "$t" -lt 850 ] || fail "off waited $((t / 10)) s"
   lw_none "after off"
   assert_eq "$(lw_cfg)" 0 "config"
-  assert_eq "$(lw_inotifyds)" 0 "inotifyd processes"
+  lw_ino 0 "inotifyd processes"
   assert_eq "$(lw_line sync --sync)" "rc=0 " "the next sync"
   lw_whole removed "the next sync"
 }
@@ -833,7 +840,7 @@ lw_off_idle() {
   lw_none "after off"
   assert_grep "Watcher stopped (pid $LW_PID)" "$TUC_LOG" "end in the log"
   assert_no_grep "ignored TERM" "$TUC_LOG" "log"
-  assert_eq "$(lw_inotifyds)" 0 "inotifyd processes"
+  lw_ino 0 "inotifyd processes"
   assert_eq "$(stat_of LIVESYNC_PID)" 0 "number in the stats"
 }
 test_idle_watcher_ends_by_itself() { lw_row lw_off_idle events,--watch-stop poll,--watch-stop events,--config,LIVE_SYNC,0 poll,--config,LIVE_SYNC,0; }
@@ -933,7 +940,7 @@ lw_in_turn() {
   for v in "$@"; do assert_eq "$(lw_line turn --config LIVE_SYNC "$v" | sed 's/.*rc=/rc=/')" "rc=0 " "switched to $v"; done
   assert_eq "$(lw_cfg)" "$v" "config"
   if [ "$v" = 1 ]; then lw_one "after $*"; else lw_none "after $*"; fi
-  [ "$LW_MODE" = poll ] || assert_eq "$(lw_inotifyds)" "$v" "inotifyd processes"
+  [ "$LW_MODE" = poll ] || lw_ino "$v" "inotifyd processes"
 }
 test_switching_back_and_forth_ends_as_last_set() { lw_row lw_in_turn poll,1,0,1 events,1,0,1 poll,0,1,0 events,0,1,0; }
 
@@ -1172,7 +1179,7 @@ lw_full_uninstall() {
   run_uninstall
   lw_go wait
   lw_none "after the uninstall"
-  assert_eq "$(lw_inotifyds)" 0 "inotifyd processes"
+  lw_ino 0 "inotifyd processes"
   assert_no_file "$TUC_DATA" "data folder"
 }
 test_uninstall_ends_a_watcher_started_on_a_full_disk() { lw_row lw_full_uninstall events,link poll,link events,none poll,none events,space poll,space; }
@@ -1207,15 +1214,15 @@ lw_hard_end() {
   [ "$2" = space ] || lw_full link
   lw_boot a
   lw_kill "$LW_PID"
-  assert_eq "$(lw_inotifyds)" 1 "precondition: its inotifyd is left"
+  lw_ino 1 "precondition: its inotifyd is left"
   assert_eq "$(lw_st WATCHER)" dead "status"
   [ "$1" = events ] || : >"$TUC_ROOT/no_events"
   assert_eq "$(lw_line sync --sync)" "watcher=restarted rc=0 " "Force Sync"
   lw_one "after Force Sync"
   if [ "$1" = events ]; then n=1; else n=0; fi
-  assert_eq "$(lw_inotifyds)" "$n" "inotifyd processes"
+  lw_ino "$n" "inotifyd processes"
   assert_eq "$(lw_line off --watch-stop)" "watcher=stopped rc=0 " "stop"
-  assert_eq "$(lw_inotifyds)" 0 "inotifyd processes after the stop"
+  lw_ino 0 "inotifyd processes after the stop"
 }
 test_new_watcher_ends_the_inotifyd_of_a_dead_one() { lw_row lw_hard_end events,events,space events,poll,space events,events,full events,poll,full; }
 
@@ -1261,7 +1268,7 @@ lw_at_rest() {
   lw_device "$1"
   lw_boot a
   lw_until "lw_two_processes" "more than the watcher and its inotifyd at rest: $(cat "$TUC_ROOT/seen" 2>/dev/null)"
-  assert_eq "$(lw_inotifyds)" 1 "inotifyd processes"
+  lw_ino 1 "inotifyd processes"
 }
 # The stand-in's own short sleep is not counted.
 lw_two_processes() {
