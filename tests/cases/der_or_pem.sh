@@ -456,6 +456,23 @@ test_very_large_certificate_does_not_hold_up_a_sync() {
   cmp -s "$STORE/$h.0" "$DP/want" || fail "the smallest one is not stored as text"
 }
 
+# The same as text in the custom folder.
+test_very_large_pem_file_does_not_hold_up_a_sync() {
+  dp_timeout || return 0
+  dp_dev 35
+  user_cert test-ca.pem "$TEST_HASH.0"
+  parts_inject
+  assert_file "$STORE/$TEST_HASH.0" "precondition: in the store"
+  dp_fill 1200000 x >"$DP/text"
+  dp_cert "Company Root" 17 "$DP/text" >"$DP/der"
+  h=$(dp_hash "Company Root")
+  dp_pem "$DP/der" >"$CERTS/$h.0"
+  mv "$TUC_USER/$TEST_HASH.0" "$DP/removed"
+  dp_soon "sync" --sync
+  assert_no_file "$STORE/$TEST_HASH.0" "the removed certificate"
+  dp_holds "$STORE/$h.0" "$DP/der" || fail "it is not in the store"
+}
+
 # The subject is in a certificate twice, as it is its own issuer.
 test_certificate_with_a_very_long_name_does_not_hold_up_an_inject() {
   dp_timeout || return 0

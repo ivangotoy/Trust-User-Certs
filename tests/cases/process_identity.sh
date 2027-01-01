@@ -147,6 +147,42 @@ test_uninstall_ends_no_process_of_another_user() {
   pi_end
 }
 
+# The watcher or its inotifyd has ended, and the number is another user's before
+# the next look: the stop after its TERM, the check of the idle watcher.
+test_number_taken_by_another_user_counts_as_ended() {
+  new_device 33
+  pi_other_folder || return 0
+  pi_child
+  pi_other_user "$TUC_MOD/sh/common.sh"
+  # Signals are only noted, and the 30 s of the stop pass at once.
+  cat >"$TUC_ROOT/hooks.sh" <<'H'
+PI_TAKER=$PI_DIR
+PI_DIR=$PI_P
+pi_taken() { [ "$PI_TAKEN" = no ] || PI_DIR=$PI_TAKER; }
+kill() { echo "$*" >>"$PI_SIGNALS"; pi_taken; }
+uptime_s() { UPTIME_S=$((${UPTIME_S:-0} + 5)); }
+H
+  for row in "no 1 kept" "yes 0 restarted"; do
+    export PI_TAKEN="${row%% *}"
+    echo "$PI_PID" >"$TUC_DATA/watcher.pid"
+    : >"$TUC_ROOT/signals"
+    assert_eq "$(pi_line --watch-stop)" "watcher=stopped rc=0 " "taken: $PI_TAKEN: stop"
+    got=$(grep -c "^-9 $PI_PID\$" "$TUC_ROOT/signals")
+    got="$got $(sh -c '
+      EV=$1
+      set -- --b64cmd
+      . "$0" >/dev/null
+      ev_start_inotifyd() { echo restarted; exit 0; }
+      _load_log_level() { [ -z "${again:-}" ] || { echo kept; exit 0; }; again=1; }
+      EV_PID=$EV CUSTOM_CERT_DIR=""
+      pi_taken
+      ev_loop 3</dev/null
+    ' "$TUC_MOD/service.sh" "$PI_PID" </dev/null)"
+    assert_eq "$PI_TAKEN $got" "$row" "taken, hard kills, inotifyd"
+  done
+  pi_end
+}
+
 # A tool that is missing must not turn a process of the module into a stranger:
 # a lock that is held would be taken.
 test_own_process_counts_without_stat_and_id() {
@@ -220,6 +256,24 @@ test_ended_process_named_zygote_is_no_failure() {
 }
 
 test_process_gone_before_the_look_is_no_failure() { pi_short_inject zygote64 collected; }
+
+# A real one that nobody collects: the kernel keeps every name in its folder,
+# the link of its namespace too.
+test_ended_process_that_keeps_its_links_is_no_failure() {
+  new_device 34
+  # The parent becomes a program that never collects its child.
+  sh -c '/bin/sleep 60 & echo $! >"$1"; exec /bin/sleep 60' sh "$TUC_ROOT/pid" </dev/null >/dev/null 2>&1 &
+  parent=$!
+  lw_until "[ \"\$(cat /proc/$parent/comm)\" = sleep ]" "precondition: the parent is that program"
+  z=$(cat "$TUC_ROOT/pid")
+  look="PROC_DIR=/proc; argv0_pids() { echo $z; }; pids_without_overlay zygote64"
+  assert_eq "$(in_mod "$look")" "$z" "it lives"
+  kill -9 "$z"
+  lw_until "grep -q ') Z ' /proc/$z/stat" "precondition: it has ended"
+  [ -L "/proc/$z/ns/mnt" ] || fail "precondition: the link is there"
+  assert_eq "$(in_mod "$look")" "" "it has ended"
+  lw_kill "$parent"
+}
 
 # A zygote that lives counts in every state, whatever its name looks like, and
 # also when its mounts cannot be read.

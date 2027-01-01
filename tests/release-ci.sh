@@ -1685,6 +1685,8 @@ git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsi
 EOF
     pk_run pk-tree "$(ro_sha pk-listed)"
   }
+  # root's tar takes the modes of an archive as they are, without the umask; with -p anybody's does
+  pk_root() { export TAR_OPTIONS=-p; ro_new pk-root "$(ro_sha pk-listed)" && pk_run pk-root "$(ro_sha pk-listed)"; }
   pk_out() {
     ro_new pk-out "$(ro_sha pk-listed)" && printf 'python3 -I "%s" src/.ci-out/module.zip\n' "$RF/other-zip.py" > "$RF/pk-out/job/between" \
       && pk_run pk-out "$(ro_sha pk-listed)"
@@ -1697,6 +1699,11 @@ EOF
 with zipfile.ZipFile(sys.argv[1], "w") as z: z.writestr("module.prop", "id=mod\nversion=v1.0\nversionCode=%s\nupdateJson=x\n" % sys.argv[2])' "$RF/$1/job/src/.ci-out/module.zip" "$2" || return 1
     [ -z "${5:-}" ] || ro_put "$1" 8 v1.0-ci8 "$RO_LAST" false "$(printf 'Built by module-release #8 from x (fixture).\nversionCode %s\nsha256 x  Mod-v1.0-ci8.zip\nupdateJson x' "$5")" || return 1
     ro_run "$1" 9 "$3"
+  }
+  # the long number is no line of a release: one is in the changelog below its lines, one in a draft
+  nr_text() {
+    ro_new nr-text && ro_put nr-text 8 v1.0-ci8 "$RO_LAST" false "$(printf 'Built by module-release #8 from x (fixture).\nversionCode 20\nupdateJson x\n\n### Fixes\nversionCode 18446744073709551637')" \
+      && ro_put nr-text 9 v2.0 main true "$(printf 'versionCode 18446744073709551637\nnot ready')" && ro_run nr-text 9 "$RO_X"
   }
   # pk_zip <dir>: where the zip of the release this run made public is
   pk_zip() {
@@ -1739,7 +1746,7 @@ PY
     ko "$PK_ROWS, $NR_ROWS: the fixture commits could not be made: $(tail -n 2 "$RF/pk.log" | tr '\n' ' ')"
   else
     pk_i=0
-    for _f in pk_moved pk_tree pk_out pk_prebuilt pk_own \
+    for _f in pk_moved pk_tree pk_root pk_out pk_prebuilt pk_own nr_text \
       "nr_run nr-offset-last 999999996 $(ro_sha nr-offset) $(ro_sha nr-offset)" "nr_run nr-offset-over 999999997 $(ro_sha nr-offset) $(ro_sha nr-offset)" \
       "nr_run nr-wraps 18446744073709551637 $RO_X $RO_X" "nr_run nr-zeros 0000000021 $RO_X $RO_X" \
       "nr_run nr-feed-last 21 $RO_X $(ro_sha nr-feed-999999998)" "nr_run nr-feed-over 21 $RO_X $(ro_sha nr-feed-999999999)" \
@@ -1771,6 +1778,7 @@ PY
 
     pk_row "$PK_ROWS: the names, folders, modes and texts of the dispatched commit, main has moved since" pk-moved pk_moved_ok
     pk_row "$PK_ROWS: the tests changed, emptied, added and removed files of the work tree: nothing of it is published" pk-tree pk_safe pk-tree "$(ro_sha pk-listed)"
+    pk_row "$PK_ROWS: packed with the tar of root: files have the modes 644 and 755, folders 755" pk-root pk_same pk-root "$(ro_sha pk-listed)"
     pk_row "$PK_ROWS: another zip lies in the output folder after the build: nothing of it is published" pk-out pk_safe pk-out "$(ro_sha pk-listed)"
     pk_row "$PK_ROWS: a project that takes a finished zip: that one is published, its source named" pk-prebuilt pk_prebuilt_ok
     pk_row "$PK_ROWS: a project with a build of its own: the file it made is published" pk-own pk_own_ok
@@ -1784,6 +1792,7 @@ PY
     pk_row "$NR_ROWS: 999999999 in the last release: stops, nothing at the forge changes" nr-list-over nr_refused nr-list-over
     pk_row "$NR_ROWS: a number too long for the shell in update.json: stops, nothing at the forge changes" nr-feed-long nr_refused nr-feed-long
     pk_row "$NR_ROWS: a number too long for the shell in the last release: stops, nothing at the forge changes" nr-list-long nr_refused nr-list-long
+    pk_row "$NR_ROWS: a long number in the changelog of the last release and in a draft: released, it does not count" nr-text nr_released nr-text 21
   fi
 else
   skip "$PK_ROWS, $NR_ROWS (host-only: needs zip and the blocks above)"
