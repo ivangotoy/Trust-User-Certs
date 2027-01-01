@@ -115,9 +115,9 @@ The system certificate store moved into the APEX Conscrypt module at `/apex/com.
 1. `post-fs-data.sh` records `DEFERRED=1` and exits
 2. `service.sh` waits for zygote, tears down any previous overlay, then bind mounts the merged set over the APEX path, the versioned APEX path and `/system/etc/security/cacerts` (one tmpfs, so a sync updates all three), also in the mount namespaces of init, zygote and every app already running (zygote is found by its command line, since on some ROMs its process name is `main`)
 
-A user or custom certificate in binary (DER) form - Android saves the ones installed in Settings that way - goes into this set as PEM, the form the TLS library of Flutter apps reads from `/system/etc/security/cacerts`; the file in its own folder stays as it is. The PEM is decoded again and compared with the original before it is used, and without a `base64` tool the DER file is used as before.
+A user or custom certificate in binary (DER) form - Android saves the ones installed in Settings that way - goes into this set as PEM, the form the TLS library of Flutter apps reads from `/system/etc/security/cacerts`; the file in its own folder stays as it is. The PEM is decoded again and compared with the original before it is used, and without a `base64` tool the DER file is used as before. So is a DER file above 64 KB, far larger than any real CA certificate. A DER certificate that holds the text of a PEM file in one of its fields becomes PEM at any size and on Android 13 and older too: that library would read the text instead.
 
-Of a user or custom PEM file only the first certificate goes into the set, on every Android version: every app can read the store, so a private key in the file stays out, and Android up to 16 cannot read a file with text before the certificate. The file in its own folder stays as it is here too.
+Of a user or custom PEM file only the first certificate goes into the set, and of a DER file nothing that is behind the certificate, on every Android version: every app can read the store, so a private key in the file stays out, and Android up to 16 cannot read a file with text before the certificate. The file in its own folder stays as it is here too.
 
 The deferred injection runs **before** the Live Sync check, so turning Live Sync off never disables certificate injection.
 
@@ -149,7 +149,7 @@ Change detected (2 event(s), first: n cacerts-added/87bc3517.0)
 
 Every 60 seconds the watcher checks that `inotifyd` is still alive and restarts it if not, followed by one resync. When the watcher starts (at boot, or when Live Sync is turned on) it compares the certificates with `last_sync_state` and syncs once if they changed while nothing was watching. After more than 5 failures in 10 minutes - or when `inotifyd` does not exist - it switches to polling every 30 s. A sync lock serialises the watcher, syncs and Force Inject from the UI, and the inject at boot (on Android 14+ and after a late load it waits up to 20 s for it, else not at all, and then injects anyway); it stores its owner PID, so a process that dies mid-sync cannot leave Live Sync stuck.
 
-PIDs from a file are never trusted on their own: a process counts as the watcher only if it is alive, not a zombie, and its command line contains the module's path. Runtime files are cleared at every boot.
+PIDs from a file are never trusted on their own: a process counts as the watcher only if it is alive, not a zombie, runs as root like the module, and its command line contains the module's path. Runtime files are cleared at every boot.
 
 ---
 

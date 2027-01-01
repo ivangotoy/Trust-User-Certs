@@ -30,6 +30,12 @@
 - At log level 0 a failed manual sync still writes its `===` line before its first error, so the Action button can show the errors of that sync. A sync without an error writes nothing.
 - Live Sync tries a sync again at its next check when another sync or a Force Inject held the lock for too long. Before, that sync was dropped, and a removed certificate could stay trusted.
 - Help page and README say what the module does now: the Action button syncs first and then shows the status, Force Sync works with Live Sync off, and an install or update resets the fail counter.
+- A certificate in binary (DER) form that holds the text of another certificate in one of its fields is stored, named and shown as itself. Before, the inner one went into the trust store in its place. It is stored as PEM on every Android version, so Flutter apps do not read the inner one either.
+- Of a custom file in DER form with a private key behind the certificate only the certificate goes into the trust store, which every app can read.
+- A very large user certificate no longer holds up the boot inject or a sync. Before, it could take minutes or longer, and a certificate removed meanwhile stayed trusted.
+- A process of an app is never taken for a running sync or for Live Sync, whatever it calls itself. Before, an app could stop every sync that way.
+- An app that keeps starting processes named `zygote` can no longer make the inject count as failed.
+- The WebUI shows the certificate of a PEM file that is really stored, and a certificate with a very long name as what it is.
 
 ## v5.5
 

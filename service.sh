@@ -815,11 +815,15 @@ cmd_certs() {
       else
         _t=0
       fi
-      printf '%s|%s|%s|%s\n' "$_base" "$_src" "$_t" "$(${CMD_BASE64:-base64} "$_f" 2>/dev/null | tr -d '\n')"
+      # Read before the line begins, so none is cut. Not an argument of printf:
+      # a program in mksh, which takes no 128 KB. base64 has no "\" for echo.
+      _b=$(${CMD_BASE64:-base64} "$_f" 2>/dev/null | tr -d '\n')
+      printf '%s|%s|%s|' "$_base" "$_src" "$_t"
+      echo "$_b"
     done
     [ "$_n" -gt "$CERTS_MAX" ] && printf '+more|%s|%s\n' "$_src" "$((_n - CERTS_MAX))"
   done
-  unset _store _n _dir _src _f _base _t
+  unset _store _n _dir _src _f _base _t _b
 }
 
 # Prints the command the WebUI should pipe through to base64-encode output.

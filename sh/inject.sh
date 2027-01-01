@@ -176,15 +176,19 @@ refresh_base_certs() {
 cert_has() {
   grep -q -- "$1" "$2" 2>/dev/null && return 0
   [ -n "$CMD_BASE64" ] || return 1
-  grep -q -- '-----BEGIN' "$2" 2>/dev/null || return 1
+  is_pem "$2" || return 1
   pem_cert "$2" | grep -v -- '-----' | tr -d '\r \t' |
     $CMD_BASE64 -d 2>/dev/null | grep -q -- "$1"
 }
 
+# der_cert <file> - prints a DER certificate without what is behind its end, by
+# the DER_LEN is_der has just set. dd: the head of Android 7 and 8 has no -c.
+der_cert() { dd if="$1" bs="$DER_LEN" count=1 2>/dev/null; }
+
 # cert_b64 <file> - the certificate as one line of base64: the body of a PEM
 # file joined, or a DER file encoded. rc 1 for that without a base64 tool.
 cert_b64() {
-  if grep -q -- '-----BEGIN' "$1" 2>/dev/null; then
+  if is_pem "$1"; then
     pem_cert "$1" | grep -v -- '-----' | tr -d '\r\n \t'
   else
     [ -n "$CMD_BASE64" ] || return 1
@@ -194,8 +198,9 @@ cert_b64() {
 
 # cert_same <a> <b> - the same certificate: the same bytes, the same first
 # certificate (the store has only that of a PEM file), or one is the PEM form
-# of the other (Android 14+ stores a DER user certificate as PEM). rc 1 for
-# another one, 2 if neither cmp nor base64 can tell.
+# of the other (Android 14+ stores a DER user certificate as PEM). More behind
+# the end of a DER file <a> does not count, the store has it without that. rc 1
+# for another one, 2 if neither cmp nor base64 can tell.
 cert_same() {
   cmp -s "$1" "$2" 2>/dev/null
   _cs_rc=$?
@@ -210,9 +215,18 @@ cert_same() {
     elif [ -n "$_cs_a" ]; then
       [ "$_cs_a" = "$_cs_b" ]
       _cs_rc=$?
+      # No program for another certificate: <a> has to begin like <b>.
+      case "$_cs_rc$_cs_a" in
+        1"${_cs_b%????}"*)
+          is_der "$1" && [ "$(der_cert "$1" | $CMD_BASE64 2>/dev/null | tr -d '\r\n')" = "$_cs_b" ] && _cs_rc=0
+          ;;
+      esac
     fi
   elif cert_b64 "$2" >/dev/null; then
     _cs_rc=2 # DER against PEM; of two DER files cmp's word stands
+  elif [ "$_cs_rc" = 1 ] && is_der "$1"; then
+    der_cert "$1" | cmp -s - "$2" 2>/dev/null
+    _cs_rc=$?
   fi
   unset _cs_a _cs_b
   return "$_cs_rc"
@@ -333,7 +347,7 @@ remove_conflicting_certs() {
           [ "$_rc_low" = "$USER_CERT_DIR" ] && { key_only "$_rc_low/$_rc_base" || rule_subject_match "$_rc_low/$_rc_base" >/dev/null; } && continue
           # The live store (no snapshot) can hold the excluded cert itself. A
           # user one was asked above: a rule can fit only the rest of a file.
-          [ "$_rc_low" != "$BASE_CERT_DIR" ] && [ "$_rc_low" != "$USER_CERT_DIR" ] && cert_same "$_rc_low/$_rc_base" "$_rc_f" && continue
+          [ "$_rc_low" != "$BASE_CERT_DIR" ] && [ "$_rc_low" != "$USER_CERT_DIR" ] && cert_same "$_rc_f" "$_rc_low/$_rc_base" && continue
           if ! stage_file "$_rc_low/$_rc_base" "$_rc_dir"; then
             unset _rc_dir _rc_stock _rc_hash _rc_src _rc_f _rc_base _rc_pat _rc_low
             return 1
@@ -417,30 +431,50 @@ cert_is_excluded() {
 }
 
 # stage_file <file> <stage> - copies one certificate into the stage, of a user
-# or custom PEM file its first certificate alone (pem_cert); the stock ones
-# have text around them and stay as they are. rc 1 if it did not arrive whole,
-# or changed meanwhile (STAGE_AGAIN, see stage_certs).
+# or custom PEM file its first certificate alone (pem_cert), of a DER file the
+# certificate without what is behind it, which can be a private key; the stock
+# ones have text around them and stay as they are. rc 1 if it did not arrive
+# whole, or changed meanwhile (STAGE_AGAIN, see stage_certs). STAGE_TEXT: a DER
+# file with a PEM text in it is staged (see stage_pem).
 stage_file() {
   _sg_t="$2/${1##*/}"
-  _sg_n=$(wc -c 2>/dev/null <"$1")
   _sg_c=0
-  _sg_s=""
+  _sg_l=""
   case "${1%/*}" in
-    "$USER_CERT_DIR" | "$CUSTOM_CERT_DIR") _sg_c=$(pem_cert "$1" | wc -c) ;;
+    "$USER_CERT_DIR" | "$CUSTOM_CERT_DIR")
+      # is_pem asks for DER only if the file has a BEGIN line.
+      DER_LEN=""
+      if is_pem "$1"; then
+        _sg_l=0
+      elif { [ -n "$DER_LEN" ] && STAGE_TEXT=1; } || is_der "$1"; then
+        _sg_l=$DER_LEN
+        # Nearly every file is as long as its header says: then this is all.
+        cp -f "$1" "$2"/ 2>/dev/null
+        _sg_sizes "$1" "$_sg_l"
+        if [ "${_sg_s%%[!0-9]*}" = "$_sg_l" ] && [ "${_sg_s##*[!0-9]}" = "$_sg_l" ]; then
+          unset _sg_t _sg_c _sg_l _sg_s
+          return 0
+        fi
+      fi
+      ;;
   esac
+  _sg_n=$(wc -c 2>/dev/null <"$1")
+  [ "$_sg_l" != 0 ] || _sg_c=$(pem_cert "$1" | wc -c)
   if [ "$((_sg_c))" -gt 0 ] && [ "$_sg_c" != "$_sg_n" ]; then
     _sg_n="$_sg_c"
+    _sg_l=$((_sg_n))
     pem_cert "$1" 2>/dev/null >"$_sg_t"
+    _sg_s="$_sg_l $(wc -c 2>/dev/null <"$_sg_t")"
   else
-    cp -f "$1" "$2"/ 2>/dev/null
-    # The source again with the copy: completed right after it was copied, it
-    # would be cut in the stage and have the size read above. -L for a link
-    # only, the stat of Android 7 does not know it.
-    if [ -L "$1" ]; then _sg_o=-Lc; else _sg_o=-c; fi
-    [ -z "$CMD_STAT" ] || _sg_s=$($CMD_STAT "$_sg_o" %s "$1" "$_sg_t" 2>/dev/null)
+    if [ "${_sg_l:-0}" -gt 0 ] && [ "$((_sg_n))" -gt "$_sg_l" ]; then
+      der_cert "$1" 2>/dev/null >"$_sg_t"
+    else
+      _sg_l=$((_sg_n))
+      cp -f "$1" "$2"/ 2>/dev/null
+    fi
+    _sg_sizes "$1" "$((_sg_n))"
   fi
-  [ -n "$_sg_s" ] && [ -f "$_sg_t" ] || _sg_s="$((_sg_n)) $(wc -c 2>/dev/null <"$_sg_t")"
-  [ -n "$_sg_n" ] && [ "$((_sg_n))" = "${_sg_s##*[!0-9]}" ]
+  [ -n "$_sg_n" ] && [ "$_sg_l" = "${_sg_s##*[!0-9]}" ]
   _sg_rc=$?
   if [ -n "$_sg_n" ] && [ "$((_sg_n))" != "${_sg_s%%[!0-9]*}" ]; then
     _sg_rc=1
@@ -453,8 +487,19 @@ stage_file() {
   elif [ "$_sg_rc" != 0 ]; then
     log_error "Staging failed: ${1##*/} was not copied whole (is /data full?)"
   fi
-  unset _sg_t _sg_c _sg_n _sg_s _sg_o
+  unset _sg_t _sg_c _sg_n _sg_s _sg_l
   return "$_sg_rc"
+}
+# _sg_sizes <file> <size> - _sg_s: the sizes of the file, as it is now, and of its
+# copy. The source again with the copy: completed right after it was copied, it
+# would be cut in the stage and have the size read before. -L for a link only,
+# the stat of Android 7 does not know it. Without stat: the given size.
+_sg_sizes() {
+  _sg_s=""
+  if [ -L "$1" ]; then _sg_o=-Lc; else _sg_o=-c; fi
+  [ -z "$CMD_STAT" ] || _sg_s=$($CMD_STAT "$_sg_o" %s "$1" "$_sg_t" 2>/dev/null)
+  [ -n "$_sg_s" ] && [ -f "$_sg_t" ] || _sg_s="$2 $(wc -c 2>/dev/null <"$_sg_t")"
+  unset _sg_o
 }
 
 # ── Custom certs ──────────────────────────────────────────────────────────────
@@ -492,7 +537,7 @@ copy_custom_certs() {
       [ -f "$_cc_dst/$_cc_base" ] || { true >"$_cc_dst/$_cc_base"; } 2>/dev/null
       continue
     fi
-    [ "$(grep -c -- "-----BEGIN $PEM_CERT" "$_cc_f" 2>/dev/null)" -gt 1 ] 2>/dev/null &&
+    [ "$(grep -c -- "-----BEGIN $PEM_CERT" "$_cc_f" 2>/dev/null)" -gt 1 ] 2>/dev/null && is_pem "$_cc_f" &&
       log_warn "Custom cert '$_cc_base' holds more than one certificate - only the first one is used, put each into its own file"
     if ! stage_file "$_cc_f" "$_cc_dst"; then
       unset _cc_dst _cc_f _cc_base _cc_hash _cc_rc
@@ -531,6 +576,7 @@ stage_certs() {
   _stage_certs || { [ -n "$STAGE_AGAIN" ] && _stage_certs; }
 }
 _stage_certs() {
+  STAGE_TEXT=""
   # Taken before anything is read, so a change made meanwhile differs from
   # it. Kept only once verify_inject finds the store right.
   rm -f "$SYNC_STATE_FILE" 2>/dev/null
@@ -622,45 +668,57 @@ _stage_certs() {
 # reads both; BoringSSL in Flutter apps reads only PEM from
 # /system/etc/security/cacerts, which gets the same set. Only names from the
 # user or custom dir, and only files that parse as a DER certificate: the
-# stock certificates and a file that is no certificate stay as they are. Each
-# PEM is decoded again and compared with the DER before it replaces it; a
+# stock certificates and a file that is no certificate stay as they are. So does
+# one above 64 KB: no real CA is that large, and every look at it as PEM takes
+# time. Each PEM is decoded again and compared with the DER before it replaces it; a
 # mismatch fails the staging (rc 1). Without a base64 tool nothing changes.
-PEM_COLS='????????????????????????????????????????????????????????????????'
+# With a PEM text in it (STAGE_TEXT) a certificate becomes PEM at any size and on
+# older Android too: BoringSSL would take the one in the text. One that cannot be
+# read is emptied then.
 stage_pem() {
-  [ "$SDK" -ge 34 ] && [ -n "$CMD_BASE64" ] || return 0
+  { [ "$SDK" -ge 34 ] || [ -n "$STAGE_TEXT" ]; } && [ -n "$CMD_BASE64" ] || return 0
   _sp_t="$DATA_DIR/stage_pem.$$"
   for _sp_f in "$CERT_STAGE"/*; do
     [ -f "$_sp_f" ] || continue
     _sp_n="${_sp_f##*/}"
     [ -s "$USER_CERT_DIR/$_sp_n" ] || [ -f "$CUSTOM_CERT_DIR/$_sp_n" ] || continue
-    grep -q -- '-----BEGIN' "$_sp_f" 2>/dev/null && continue
-    cert_name_hash "$_sp_f" >/dev/null || continue
-    _sp_b=$($CMD_BASE64 <"$_sp_f" 2>/dev/null | tr -d '\r\n')
+    is_pem "$_sp_f" && continue
+    { [ "$SDK" -ge 34 ] && [ "$(wc -c <"$_sp_f")" -le 65536 ]; } 2>/dev/null ||
+      grep -q -- '-----BEGIN' "$_sp_f" 2>/dev/null || continue
+    cert_name_hash "$_sp_f" >/dev/null
+    case $? in
+      0) ;;
+      2)
+        if grep -q -- '-----BEGIN' "$_sp_f" 2>/dev/null; then
+          log_info "'$_sp_n' is no whole certificate but has the text of a PEM file in it - left out"
+          { true >"$_sp_f"; } 2>/dev/null
+        fi
+        continue
+        ;;
+      *) continue ;;
+    esac
     {
       echo '-----BEGIN CERTIFICATE-----'
-      while [ "${#_sp_b}" -gt 64 ]; do
-        # shellcheck disable=SC2295 # PEM_COLS is a pattern on purpose
-        printf '%s\n' "${_sp_b%"${_sp_b#$PEM_COLS}"}"
-        # shellcheck disable=SC2295
-        _sp_b="${_sp_b#$PEM_COLS}"
-      done
-      printf '%s\n' "$_sp_b"
+      # cert_name_hash found an awk.
+      $CMD_BASE64 <"$_sp_f" 2>/dev/null | tr -d '\r' | $CMD_AWK '
+        { b = b $0; while (length(b) >= 64) { print substr(b, 1, 64); b = substr(b, 65) } }
+        END { if (b != "") print b }'
       echo '-----END CERTIFICATE-----'
     } >"$_sp_t" 2>/dev/null
     sed -n '/-----BEGIN/,/-----END/p' "$_sp_t" 2>/dev/null | grep -v -- '-----' |
       $CMD_BASE64 -d >"$_sp_t.der" 2>/dev/null
-    if [ -z "$_sp_b" ] || ! cmp -s "$_sp_t.der" "$_sp_f" 2>/dev/null ||
+    if ! cmp -s "$_sp_t.der" "$_sp_f" 2>/dev/null ||
       ! mv -f "$_sp_t" "$_sp_f" 2>/dev/null; then
       log_error "Staging failed: $_sp_n could not be converted to PEM intact"
       rm -f "$_sp_t" "$_sp_t.der" 2>/dev/null
-      unset _sp_t _sp_f _sp_n _sp_b
+      unset _sp_t _sp_f _sp_n
       return 1
     fi
     rm -f "$_sp_t.der" 2>/dev/null
     log_debug "Staged $_sp_n as PEM"
   done
   rm -f "$_sp_t" 2>/dev/null
-  unset _sp_t _sp_f _sp_n _sp_b
+  unset _sp_t _sp_f _sp_n
   return 0
 }
 
@@ -1081,12 +1139,14 @@ ns_bind() {
 }
 
 # pids_without_overlay <argv0>... - those processes that do not see the
-# overlay, on one line. One that has just exited is left out.
+# overlay, on one line. One that has just exited is left out: until its parent
+# collects it the files stay, but it has no command line any more.
 pids_without_overlay() {
   _po_l=""
   for _po_p in $(argv0_pids "$@"); do
     ns_has_mount "$_po_p" "$APEX_CONSCRYPT_DIR" && continue
-    [ -f "$PROC_DIR/$_po_p/mountinfo" ] && _po_l="$_po_l $_po_p"
+    [ -f "$PROC_DIR/$_po_p/mountinfo" ] &&
+      grep -q . "$PROC_DIR/$_po_p/cmdline" 2>/dev/null && _po_l="$_po_l $_po_p"
   done
   printf '%s' "${_po_l# }"
   unset _po_l _po_p
@@ -1096,15 +1156,17 @@ pids_without_overlay() {
 # of init, the zygotes and their children that has no overlay yet on the trust
 # store or on $SYSTEM_CERT_DIR, and trims stacked mounts. Sets NB_OK (bound
 # now), NB_HAD (had both) and NB_FAIL (failed, or without a result).
+# A process that has ended since it was listed is no failure: another one can be
+# in its namespace, so then all processes are tried ("all"), not one for each.
 ns_bind_missing() {
-  NB_OK=0
-  NB_HAD=0
+  [ -n "${2:-}" ] || NB_OK=0 NB_HAD=0
   NB_FAIL=0
+  _nb_gone=""
   _nb_probe=""
   for _nb_f in "$TEMP_MOUNT"/*; do
     [ -f "$_nb_f" ] && { _nb_probe="${_nb_f##*/}"; break; }
   done
-  _nb_ns=$(ns_pids)
+  if [ -n "${2:-}" ]; then _nb_ns=$(ns_pids_all); else _nb_ns=$(ns_pids); fi
   # Already a mount point there: by propagation, or bound before. A namespace
   # needs ns_bind unless it has both.
   # shellcheck disable=SC2086 # the pid list is split on purpose
@@ -1114,7 +1176,7 @@ ns_bind_missing() {
   _nb_todo=""
   for _nb_pid in $_nb_ns; do
     case "$_nb_has$_nb_shas" in
-      *" $_nb_pid "*" $_nb_pid "*) NB_HAD=$((NB_HAD + 1)) ;;
+      *" $_nb_pid "*" $_nb_pid "*) [ -n "${2:-}" ] || NB_HAD=$((NB_HAD + 1)) ;;
       *) _nb_todo="$_nb_todo $_nb_pid" NB_FAIL=$((NB_FAIL + 1)) ;;
     esac
   done
@@ -1128,10 +1190,12 @@ ns_bind_missing() {
         NB_OK=$((NB_OK + 1)) NB_FAIL=$((NB_FAIL - 1))
       else
         log_debug "namespace bind failed for pid $_nb_pid"
+        grep -q . "$PROC_DIR/$_nb_pid/cmdline" 2>/dev/null || _nb_gone=1 NB_FAIL=$((NB_FAIL - 1))
       fi
     done 2>/dev/null <"$_nb_res"
     rm -f "$_nb_res"
   fi
+  [ -z "$_nb_gone" ] || [ -n "${2:-}" ] || { ns_bind_missing "$1" all; return; }
   # Safety net: a bind can still propagate into a namespace handled before
   # it. One grep counts the mounts everywhere; only a stacked one is fixed.
   for _nb_d in "$APEX_CONSCRYPT_DIR" $1 "$SYSTEM_CERT_DIR"; do
@@ -1141,7 +1205,7 @@ ns_bind_missing() {
       ns_trim "$_nb_pid" "$_nb_d"
     done
   done
-  unset _nb_probe _nb_f _nb_ns _nb_has _nb_shas _nb_todo _nb_pid _nb_res _nb_rc _nb_d
+  unset _nb_probe _nb_f _nb_ns _nb_has _nb_shas _nb_todo _nb_pid _nb_res _nb_rc _nb_d _nb_gone
   return 0
 }
 
