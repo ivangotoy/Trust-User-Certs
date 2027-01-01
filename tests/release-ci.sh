@@ -958,6 +958,8 @@ fi
 #     its own 500 comes when it has given up; behind a 502/504 of a proxy or a lost answer it may go on
 #   - DELETE of a release leaves its git tag; it waits for a publish that is still being stored
 #   - DELETE of a tag is refused with 409 while a release, a draft too, holds it
+#   - the release list has drafts too (for a token that may write), the newest first, in pages (30, at most 50);
+#     the target of a release is what it was made with: a branch name or a commit
 # curl repeats as the real one does (src/tool_operate.c): --retry only for 408, 429, 500, 502, 503, 504 and
 # timeouts, a refused connection with --retry-connrefused, the rest with --retry-all-errors; what a refused try
 # wrote to standard output stays there, what it wrote to an -o file is thrown away.
@@ -970,7 +972,7 @@ if [ "$ASH_ONLY" != 1 ] && command -v bash >/dev/null 2>&1 && command -v python3
   && command -v openssl >/dev/null 2>&1 && openssl genpkey -algorithm ed25519 -out "$TUC_WORK/forge-probe.pem" >/dev/null 2>&1; then
   RF="$TUC_WORK"/release-forge; mkdir -p "$RF/bin" "$RF/base/forge/owner" "$RF/base/job/src/.ci-out" "$RF/base/job/tmp"
   cat > "$RF/forge.py" <<'PY'
-import json, os, re, signal, subprocess, sys
+import json, os, re, signal, subprocess, sys, time
 D = os.environ["RF_DIR"]; TOKEN = os.environ["RF_EXPECT"]
 REPO = D + "/forge/owner/repo.git"; HOST = "https://forge.invalid"; API = "/api/v1/repos/owner/repo"
 HTML = b"<html><head><title>Bad Gateway</title></head><body>proxy: no answer from the forge</body></html>\n"
@@ -994,7 +996,10 @@ def make_tag(r, commit):
     if tag_sha(r["tag_name"]) is None: git("tag", r["tag_name"], commit)
 
 # what the forge does with a request: (status, body)
-def shown(r): return {k: r[k] for k in ("id", "tag_name", "name", "body", "draft")}
+def shown(r):
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1700000000 + int(r.get("created", 0))))
+    return dict({k: r[k] for k in ("id", "tag_name", "name", "body", "draft")}, target_commitish=r.get("target", "main"), prerelease=False, created_at=at, published_at=at)
+def newest_first(): return sorted((r for r in S["rel"].values() if not r["gone"]), key=lambda r: (-r.get("created", 0), -r["id"]))
 def answer(m, path, query, data, form, authed):
     x = re.fullmatch(r"/owner/repo/raw/branch/main/(.+)", path)
     if x:
@@ -1010,12 +1015,19 @@ def answer(m, path, query, data, form, authed):
     p = path[len(API):]; none = (404, {"message": "The target couldn't be found.", "errors": []})
     if p == "/push_mirrors-sync" and m == "POST": return 200, b""
     if p == "/releases" and m == "GET":
-        return 200, [shown(r) for r in sorted(S["rel"].values(), key=lambda r: -r["id"]) if not r["gone"]]
+        q = dict(x.split("=", 1) for x in query.split("&") if "=" in x); size = min(int(q.get("limit") or 0) or 30, 50); page = max(int(q.get("page") or 1), 1)
+        found = [shown(r) for r in newest_first() if "draft" not in q or r["draft"] == (q["draft"] in ("1", "true"))]
+        return 200, found[(page - 1) * size:page * size]
+    if p == "/releases/latest" and m == "GET":
+        for r in newest_first():
+            if not r["draft"]: return 200, shown(r)
+        return none
     if p == "/releases" and m == "POST":
         d = json.loads(data)
         if any(r["tag_name"] == d["tag_name"] and not r["gone"] for r in S["rel"].values()): return 409, {"message": "Release has no Tag"}
         S["last"] += 1
-        S["rel"][str(S["last"])] = r = {"id": S["last"], "tag_name": d["tag_name"], "name": d["name"], "body": d["body"], "draft": d["draft"], "gone": False, "assets": {}}
+        S["rel"][str(S["last"])] = r = {"id": S["last"], "tag_name": d["tag_name"], "name": d["name"], "body": d["body"], "draft": d["draft"], "gone": False, "assets": {},
+                                   "target": d.get("target_commitish") or "main", "created": S["clock"]}
         return 201, shown(r)
     x = re.fullmatch(r"/releases/tags/(.+)", p)
     if x and m == "GET":
@@ -1046,7 +1058,8 @@ def answer(m, path, query, data, form, authed):
         return none
     if m == "DELETE": r["gone"] = True; return 204, b""
     if m == "PATCH":
-        d = json.loads(data); r["draft"] = d.get("draft", r["draft"])
+        d = json.loads(data); r["draft"] = d.get("draft", r["draft"]); r["target"] = d.get("target_commitish") or r.get("target", "main")
+        if r["draft"] or tag_sha(r["tag_name"]) is None: r["created"] = S["clock"]
         if not r["draft"]: make_tag(r, d["target_commitish"])
     return 200, shown(r)
 
@@ -1085,11 +1098,12 @@ def attempt(m, url, data, form, authed, limit):
     elif kind == "html200": code, body = 200, HTML
     elif kind == "half": rc, body = 18, body[:len(body) // 2]
     elif kind == "refuse": rc, code, body = 7, 0, b""
-    elif kind in ("noreply", "killed"): rc, code, body = 52, 0, b""
+    elif kind in ("noreply", "killed", "jobended"): rc, code, body = 52, 0, b""
     elif kind == "hang": rc, code, body = 28, 0, b""; tick(limit or 10 ** 9)
     with open(D + "/calls", "a") as f: f.write("%s %s %s %s\n" % (m, p + ("?" + query if query else ""), kind if fault else code, S["clock"]))
     save()
-    if kind == "killed": os.kill(os.getpid(), signal.SIGKILL)
+    if kind == "jobended": os.kill(int(open(D + "/pid").read()), signal.SIGKILL)
+    if kind in ("killed", "jobended"): os.kill(os.getpid(), signal.SIGKILL)
     return rc, code, body
 
 ERR = {7: "Failed to connect to forge.invalid port 443 after 0 ms: Could not connect to server", 18: "end of response with bytes missing",
@@ -1201,7 +1215,8 @@ with zipfile.ZipFile(sys.argv[1], "w") as z: z.write("module.prop")' "$_b/job/sr
   }
   # rf_job <dir> <run number> [<fault> ...]: the Release step of one run on the forge in <dir>; its log is
   # <dir>/log.<run number>, its exit status <dir>/rc.<run number>. A fault: METHOD path-pattern any|pub count
-  # answer [effect,...]; pub: only after the publish request came; count -1: every time
+  # answer [effect,...]; pub: only after the publish request came; count -1: every time; the answer jobended:
+  # the job is ended there as a cancelled one is (SIGKILL, its clean-up does not run). RF_COMMIT: the run's commit
   rf_job() {
     _d=$RF/$1; _n=$2; shift 2
     [ -d "$_d" ] || cp -R "$RF/base" "$_d"
@@ -1209,9 +1224,9 @@ with zipfile.ZipFile(sys.argv[1], "w") as z: z.write("module.prop")' "$_b/job/sr
     _r=0
     (cd "$_d/job" && env PATH="$RF/bin:$PATH" TMPDIR="$_d/job/tmp" HOME="$_d/job" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
       RF_DIR="$_d" RF_EXPECT="$_rf_tok" RF_GIT="$_rf_git" RELEASE_TOKEN="$_rf_tok" RELEASE_SIGN_KEY="$(base64 < "$RF/key.pem" | tr -d '\n')" \
-      SERVER_URL=https://forge.invalid REPOSITORY=owner/repo BASE_SHA="$(cat "$RF/sha")" RUN_NUMBER="$_n" \
+      SERVER_URL=https://forge.invalid REPOSITORY=owner/repo BASE_SHA="${RF_COMMIT:-$(cat "$RF/sha")}" RUN_NUMBER="$_n" \
       GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$_d/forge/.insteadOf" GIT_CONFIG_VALUE_0=https://forge.invalid/ \
-      timeout 60 bash "$TUC_REPO/.forgejo/module-ci.sh" release src) > "$_d/log.$_n" 2>&1 || _r=$?
+      timeout 60 sh -c 'echo $$ > "$RF_DIR/pid"; exec bash "$@"' sh "$TUC_REPO/.forgejo/module-ci.sh" release src) > "$_d/log.$_n" 2>&1 || _r=$?
     echo "$_r" > "$_d/rc.$_n"; cp "$_d/calls" "$_d/calls.$_n"
     env RF_DIR="$_d" RF_EXPECT="$_rf_tok" RF_GIT="$_rf_git" python3 -I -S "$RF/forge.py" end
   }
@@ -1372,4 +1387,181 @@ EOF
   fi
 else
   skip "$RF_ROWS (host-only: needs bash, python3, git, unzip, base64, timeout and an openssl with Ed25519)"
+fi
+
+# -- release of an older commit, drafts left behind (module-ci.sh release). Forgejo's "Re-run" of a run keeps its
+# commit and its run number, so a run that failed can come back after a newer commit was released: it stops before
+# anything is published. A cancelled job is killed, its draft stays at the forge: the next run names it in its log and
+# leaves it there. Real: the whole release mode, with the forge, the commands and the fixture of the block above.
+RO_ROWS="release of an older commit"; RD_ROWS="release with a draft left behind"
+if [ -s "${RF:-}/sha-before" ]; then
+  RO_X=$(cat "$RF/sha"); RO_LAST=$(cat "$RF/sha-before")
+  ro_git() { git -C "$RF/seed" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+  # ro_commit <name> <parent> <seconds after the commit of the fixture>: one more commit, its sha in RF/commit-<name>
+  ro_commit() {
+    _at="$(($(ro_git log -1 --format=%ct "$RO_X") + $3)) +0000"
+    ro_git checkout -q --detach "$2" && echo "$1" > "$RF/seed/$1" && ro_git add -A \
+      && GIT_AUTHOR_DATE="$_at" GIT_COMMITTER_DATE="$_at" ro_git commit -q -m "work $1" && ro_git rev-parse HEAD > "$RF/commit-$1"
+  }
+  ro_sha() { cat "$RF/commit-$1"; }
+  # ro_new <dir> [<commit of main>]: a forge as the fixture has it, its last release written as the job writes it
+  ro_new() {
+    cp -R "$RF/base" "$RF/$1" && ro_git push -q "$RF/$1/forge/owner/repo.git" "${2:-$RO_X}:refs/heads/main" \
+      && ro_put "$1" 8 v1.0-ci8 "$RO_LAST" false "$(printf 'Built by module-release #8 from %.12s (fixture).\nversionCode 20\nsha256 x  Mod-v1.0-ci8.zip\nupdateJson x' "$RO_LAST")"
+  }
+  # ro_put <dir> <number> <tag> <target> <draft: true|false> <text>: a release put into the forge
+  ro_put() {
+    python3 -I -S -c 'import json, sys
+p, i, tag, target, draft, body = sys.argv[1:]
+s = json.load(open(p))
+s["rel"][i] = {"id": int(i), "tag_name": tag, "name": tag if body else "", "body": body, "draft": draft == "true", "gone": False, "assets": {}, "target": target}
+json.dump(s, open(p, "w"))' "$RF/$1/state.json" "$2" "$3" "$4" "$5" "$6"
+  }
+  ro_tag() { ro_git push -q "$RF/$1/forge/owner/repo.git" "$3:refs/tags/$2"; }
+  # ro_run <dir> <run number> <commit> [<fault> ...]: one run; what was at the forge before it is in <dir>/before
+  ro_run() {
+    _o=$1 _m=$2; RF_COMMIT=$3; shift 3; : > "$RF/$_o/argv"; ro_there "$_o" > "$RF/$_o/before"
+    rf_job "$_o" "$_m" "$@" < /dev/null
+  }
+  ro_there() {
+    git -C "$RF/$1/forge/owner/repo.git" for-each-ref --format='%(refname) %(objectname)'
+    python3 -I -S -c 'import json, sys
+for r in json.load(open(sys.argv[1]))["rel"].values():
+    if not r["gone"]: print(r["id"], r["tag_name"], r["draft"])' "$RF/$1/state.json"
+  }
+  ro_copy() { cp -R "$RF/$1" "$RF/$2"; }
+  # the scenarios; each has a forge of its own
+  ro_after() {
+    ro_new after "$(ro_sha newer)" && ro_run after 9 "$RO_X" 'POST /assets any 1 text500' && ro_run after 10 "$(ro_sha newer)" || return 1
+    for _s in old-again next-run same-commit; do ro_copy after $_s || return 1; done
+    ro_run old-again 9 "$RO_X"
+    ro_run next-run 11 "$(git -C "$RF/next-run/forge/owner/repo.git" rev-parse main)"
+    ro_run same-commit 11 "$(ro_sha newer)"
+  }
+  ro_same_moment() { ro_new same-moment "$(ro_sha moment)" && ro_run same-moment 10 "$(ro_sha moment)" && ro_run same-moment 9 "$RO_X"; }
+  ro_feed_behind() {
+    ro_new feed-behind "$(ro_sha newer)" && ro_run feed-behind 10 "$(ro_sha newer)" 'GET ^/tags/ pub -1 text500' && ro_copy feed-behind feed-again || return 1
+    ro_run feed-behind 9 "$RO_X"
+    ro_run feed-again 11 "$(ro_sha newer)"
+  }
+  ro_earlier() { ro_new earlier && ro_run earlier 12 "$(ro_git rev-parse v1.0-ci7)"; }
+  ro_again() { ro_new again "$(ro_sha newer)" && ro_run again 9 "$RO_X" 'POST /assets any 1 text500' && cp "$RF/again/rc.9" "$RF/again/rc-first" && ro_run again 9 "$RO_X"; }
+  # a repository that never had a release, a tag or an update.json
+  ro_first() {
+    cp -R "$RF/base" "$RF/first" && rm -rf "$RF/first/forge/owner/repo.git" && git init -q --bare "$RF/first/forge/owner/repo.git" \
+      && git -C "$RF/first/forge/owner/repo.git" symbolic-ref HEAD refs/heads/main \
+      && ro_git push -q "$RF/first/forge/owner/repo.git" "$(ro_sha first):refs/heads/main" \
+      && printf '%s\n' '{"clock": 0, "last": 100, "asked": false, "away": 0, "pending": null, "faults": [], "rel": {}}' > "$RF/first/state.json" \
+      && ro_run first 1 "$(ro_sha first)"
+  }
+  # the original project's tag v1.1 has a release here, made by hand: free text, a branch as its target
+  ro_original() {
+    ro_new "$1" "$2" && ro_tag "$1" v1.1 "$(ro_sha original)" && ro_put "$1" 9 v1.1 main false "$(printf 'The original project, 1.1\n\n* news')" && ro_run "$1" 9 "$3"
+  }
+  ro_tag_ahead() { ro_new tag-ahead "$(ro_sha newer)" && ro_tag tag-ahead v1.1 "$(ro_sha newer)" && ro_run tag-ahead 9 "$RO_X"; }
+  ro_draft_ahead() { ro_new draft-ahead "$(ro_sha newer)" && ro_run draft-ahead 10 "$(ro_sha newer)" 'POST /assets any 1 jobended' && ro_run draft-ahead 9 "$RO_X"; }
+  ro_left() {
+    ro_new left && ro_run left 9 "$RO_X" 'POST /assets any 1 jobended' || return 1
+    for _s in left-next left-two left-same; do ro_copy left $_s || return 1; done
+    ro_run left-next 10 "$RO_X"
+    ro_run left-same 9 "$RO_X"
+    ro_run left-two 10 "$RO_X" 'POST /assets any 1 jobended' && ro_run left-two 11 "$RO_X"
+  }
+  ro_by_hand() {
+    ro_new by-hand && ro_put by-hand 9 v2.0 main true "" && ro_put by-hand 10 v3.0 main true "$(printf 'versionCode 900\nnot ready')" && ro_run by-hand 9 "$RO_X"
+  }
+  ro_page() { ro_new list-page && ro_run list-page 9 "$RO_X" 'GET ^/releases$ any -1 html200'; }
+
+  # what a run left: exit status, releases, tags, main
+  ro_main() { git -C "$RF/$1/forge/owner/repo.git" rev-parse main; }
+  ro_vc() { git -C "$RF/$1/forge/owner/repo.git" show main:.forgejo/update.json | python3 -I -S -c 'import json,sys; print(json.load(sys.stdin)["versionCode"])'; }
+  ro_writes() { sed -n -e 's/^\(POST\|PATCH\|DELETE\|PUT\) \([^ ?]*\).*/\1 \2/p' "$RF/$1/calls"; grep -e '^git push ' -e '^git .* push ' "$RF/$1/argv"; }
+  # ro_released <dir> <run number> <commit>: exit 0, public, the tag at that commit, main's update.json names it
+  ro_released() {
+    [ "$(rf_rc "$1" "$2")" = 0 ] && [ "$(rf_rel "$1" "v1.0-ci$2")" = public ] && [ "$(rf_tag "$1" "v1.0-ci$2")" = "$3" ] && [ "$(cat "$RF/$1/feed")" = "v1.0-ci$2" ]
+  }
+  # the job failed by itself, sent the forge nothing to write, and all there is as it was
+  ro_refused() {
+    [ "$(rf_rc "$1" "$2")" != 0 ] && [ "$(rf_rc "$1" "$2")" -lt 124 ] && [ -z "$(ro_writes "$1")" ] && ro_there "$1" | cmp -s - "$RF/$1/before"
+  }
+  # the log names the draft v1.0-ci<n> by its tag or its number
+  ro_names() { grep -v '^curl: ' "$RF/$1/log.$2" | grep -q -w -e "v1\.0-ci$3" -e "$4"; }
+  # ro_row <text> <dir> <run number> <command ...>
+  ro_row() {
+    _t=$1 _d=$2 _n=$3; shift 3
+    if "$@"; then ok "$_t"
+    else ko "$_t (rc=$(rf_rc "$_d" "$_n" 2>/dev/null), releases: $(tr '\n' ',' < "$RF/$_d/releases" 2>/dev/null) update.json $(cat "$RF/$_d/feed" 2>/dev/null)): $(ro_writes "$_d" | tr '\n' ';') $(tail -n 2 "$RF/$_d/log.$_n" 2>/dev/null | tr '\n' ' ')"; fi
+  }
+  if ! { ro_commit newer "$RO_X" 60 && ro_commit moment "$RO_X" 0 && ro_commit original "$(ro_git rev-parse v1.0-ci7)" 120 \
+      && ro_git checkout -q --detach "$RO_X" && ro_git merge -q --no-ff -m "merge the original project" "$(ro_sha original)" \
+      && ro_git rev-parse HEAD > "$RF/commit-merged" && ro_commit later "$(ro_sha merged)" 180 \
+      && ro_git checkout -q --orphan empty "$RO_X" && ro_git rm -q --cached .forgejo/update.json && rm "$RF/seed/.forgejo/update.json" \
+      && ro_git commit -q -m "first work" && ro_git rev-parse HEAD > "$RF/commit-first"; } > "$RF/ro.log" 2>&1; then
+    ko "$RO_ROWS: the fixture commits could not be made: $(tail -n 2 "$RF/ro.log" | tr '\n' ' ')"
+  else
+    ro_i=0
+    for _f in ro_after ro_left ro_feed_behind ro_same_moment ro_again ro_draft_ahead ro_earlier ro_first ro_tag_ahead ro_by_hand ro_page \
+      "ro_original original-aside $RO_X $RO_X" "ro_original original-merged $(ro_sha later) $(ro_sha merged)"; do
+      # shellcheck disable=SC2086
+      $_f > "$RF/scenario.$ro_i" 2>&1 &
+      ro_i=$((ro_i + 1)); [ $((ro_i % 4)) != 0 ] || wait
+    done
+    wait
+
+    ro_old_again() { [ "$(rf_rc after 9)" != 0 ] && ro_released after 10 "$(ro_sha newer)" && ro_refused old-again 9; }
+    ro_same_moment_ok() { [ "$(rf_rel same-moment v1.0-ci10)" = public ] && ro_refused same-moment 9; }
+    ro_behind() { [ "$(rf_rel feed-behind v1.0-ci10)" = public ] && [ "$(cat "$RF/feed-again/rc.10")" != 0 ] && ro_refused feed-behind 9; }
+    # a line of the job itself that is none of those it writes today on its way to the draft or for another stop
+    ro_says_why() {
+      ro_refused "$1" "$2" && grep -e '^ERROR: .' -e '^==> .' "$RF/$1/log.$2" \
+        | grep -q -v -e '^==> version' -e '^==> zip ' -e '^==> signed ' -e 'exists (or the check failed)' -e 'cannot read the release list' -e '^ERROR: base .* not in main$'
+    }
+    ro_next() { ro_released next-run 11 "$(sed -n 's/^refs\/heads\/main //p' "$RF/next-run/before")" && [ "$(ro_vc next-run)" -gt "$(ro_vc after)" ]; }
+    ro_same_commit() { ro_released same-commit 11 "$(ro_sha newer)" && [ "$(ro_vc same-commit)" -gt "$(ro_vc after)" ]; }
+    # the release before it has versionCode 21, update.json still the 20 of the one before that
+    ro_feed_again() { ro_released feed-again 11 "$(ro_sha newer)" && [ "$(ro_vc feed-again)" = 22 ]; }
+    ro_again_ok() { [ "$(cat "$RF/again/rc-first")" != 0 ] && ro_released again 9 "$RO_X"; }
+    ro_five_writes() {
+      _id=$(sed -n 's/^PATCH \/releases\/\([0-9]*\) .*/\1/p' "$RF/$1/calls")
+      [ "$(ro_writes "$1")" = "$(printf '%s\n' "POST /releases" "POST /releases/$_id/assets" "POST /releases/$_id/assets" "PATCH /releases/$_id" "POST /push_mirrors-sync" "git push -q origin HEAD:refs/heads/main")" ]
+    }
+    ro_five_writes_both() { ro_five_writes next-run && ro_five_writes left-next; }
+    ro_ahead_ok() { [ "$(rf_rc draft-ahead 10)" = 137 ] && ro_released draft-ahead 9 "$RO_X" && [ "$(rf_rel draft-ahead v1.0-ci10)" = draft ]; }
+    ro_page_ok() { ro_refused list-page 9; }
+
+    ro_row "$RO_ROWS: a run that failed is started again after a newer commit was released: stops, nothing at the forge changes" old-again 9 ro_old_again
+    ro_row "$RO_ROWS: the log of that run says why it stopped" old-again 9 ro_says_why old-again 9
+    ro_row "$RO_ROWS: both commits were made in the same second: stops too" same-moment 9 ro_same_moment_ok
+    ro_row "$RO_ROWS: the newer release is public, its update.json never reached main: stops too" feed-behind 9 ro_behind
+    ro_row "$RO_ROWS: a new run on a commit from before the last release: stops too" earlier 12 ro_refused earlier 12
+    ro_row "$RO_ROWS: the next run on top of the update.json commit of a release: released" next-run 11 ro_next
+    ro_row "$RO_ROWS: one more run on the very commit of the last release: released" same-commit 11 ro_same_commit
+    ro_row "$RO_ROWS: one more run on the commit of a release whose update.json never reached main: released, above its versionCode" feed-again 11 ro_feed_again
+    ro_row "$RO_ROWS: a run that failed is started again, main has moved, nothing was released since: released" again 9 ro_again_ok
+    ro_row "$RO_ROWS: the first release of a repository without release, tag and update.json: released" first 1 ro_released first 1 "$(ro_sha first)"
+    ro_row "$RO_ROWS: the newest release is one of the original project at a later commit outside main: released" original-aside 9 ro_released original-aside 9 "$RO_X"
+    ro_row "$RO_ROWS: the newest release is one of the original project, merged into the run's commit: released" original-merged 9 ro_released original-merged 9 "$(ro_sha merged)"
+    ro_row "$RO_ROWS: a newer commit has a tag but no release: released" tag-ahead 9 ro_released tag-ahead 9 "$RO_X"
+    ro_row "$RO_ROWS: a newer commit has a draft only: released, the draft stays" draft-ahead 9 ro_ahead_ok
+    ro_row "$RO_ROWS: the release list is a page of the proxy: stops, nothing at the forge changes" list-page 9 ro_page_ok
+    ro_row "$RO_ROWS: a good run sends the forge its five write requests and one push, with a draft left behind too" next-run 11 ro_five_writes_both
+
+    # the draft of the run that was ended is 101, that of the next one 102
+    ro_left_ok() { [ "$(rf_rc left 9)" = 137 ] && [ "$(rf_rel left)" = draft ]; }
+    ro_named_next() { ro_left_ok && [ "$(rf_rc left-next 10)" = 0 ] && ro_names left-next 10 9 101; }
+    ro_named_two() { ro_left_ok && [ "$(rf_rc left-two 10)" = 137 ] && [ "$(rf_rc left-two 11)" = 0 ] && ro_names left-two 11 9 101 && ro_names left-two 11 10 102; }
+    ro_named_ahead() { ro_ahead_ok && ro_names draft-ahead 9 10 101; }
+    ro_kept() { ro_left_ok && ro_released left-next 10 "$RO_X" && ro_released left-two 11 "$RO_X" && [ "$(rf_rel left-next)" = draft ] && [ "$(rf_rel left-two)" = draft ] && [ "$(rf_rel left-two v1.0-ci10)" = draft ]; }
+    ro_same_run() { ro_left_ok && ro_refused left-same 9 && ro_names left-same 9 9 101; }
+    ro_hand_kept() { ro_released by-hand 9 "$RO_X" && [ "$(rf_rel by-hand v2.0)" = draft ] && [ "$(rf_rel by-hand v3.0)" = draft ] && [ "$(ro_vc by-hand)" = 21 ]; }
+
+    ro_row "$RD_ROWS: the job was killed during the upload: the next run names the draft in its log" left-next 10 ro_named_next
+    ro_row "$RD_ROWS: two jobs were killed: the next run names both drafts" left-two 11 ro_named_two
+    ro_row "$RD_ROWS: the draft is of a newer commit than the next run: named in its log" draft-ahead 9 ro_named_ahead
+    ro_row "$RD_ROWS: the next run is released, the drafts stay" left-next 10 ro_kept
+    ro_row "$RD_ROWS: the killed run itself is started again: stops, names the draft and leaves it" left-same 9 ro_same_run
+    ro_row "$RD_ROWS: drafts made by hand, one without a text, one with a versionCode: released, they stay and do not count" by-hand 9 ro_hand_kept
+  fi
+else
+  skip "$RO_ROWS, $RD_ROWS (host-only: needs the forge of the rows above)"
 fi
