@@ -723,14 +723,22 @@ fi
 
 # build step (module-ci.sh build): whatever the build user started is killed after the build,
 # failed or not. setpriv and chown are stubs: the stub records a kill and never runs it (here the
-# test user may well be the build uid, and `kill -9 -- -1` would end this session).
+# test user may well be the build uid, and `kill -9 -- -1` would end this session). It records beside its
+# own folder, with no variable but PATH: the arguments in kills, the environment it was started with in
+# kill-env; with a file kill-fails there it ends with 1.
 if [ "$ASH_ONLY" = 1 ] || ! command -v bash >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
     skip "module-ci.sh build step (host-only: needs bash and git)"
 else
     BW="$(mktemp -d "$TUC_WORK/case.XXXXXX")"; mkdir -p "$BW/bin"
     cat > "$BW/bin/setpriv" <<'EOF'
 #!/bin/sh
-case " $* " in *" kill "*) echo "kill-requested $*" >> "$SETPRIV_LOG"; exit 0 ;; esac
+case " $* " in
+  *" kill "*)
+    d=${0%/*}/..
+    tr '\0' '\n' < /proc/$$/environ > "$d/kill-env"
+    echo "kill-requested $*" >> "$d/kills"
+    [ ! -e "$d/kill-fails" ]; exit ;;
+esac
 while [ $# -gt 0 ]; do case "$1" in --*) shift ;; *) break ;; esac; done
 exec "$@"
 EOF
@@ -746,24 +754,48 @@ EOF
             printf 'build() { echo "stub build failed" >&2; return 1; }\n' > "$_b/.forgejo/module-ci.conf"
         fi
         (cd "$_b" && git init -q && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm t) > /dev/null 2>&1
-        : > "$_b/setpriv.log"
+        : > "$BW/kills"
         if [ "$(PATH="$BW/bin:$PATH" command -v setpriv)" != "$BW/bin/setpriv" ]; then
             ko "build step $1: setpriv stub not first on PATH, not run"; return
         fi
         _rc=0
-        (cd "$_b" && env PATH="$BW/bin:$PATH" SETPRIV_LOG="$_b/setpriv.log" SERVER_URL=https://forge.invalid \
+        (cd "$_b" && env PATH="$BW/bin:$PATH" SERVER_URL=https://forge.invalid \
             REPOSITORY=owner/repo BASE_SHA="$(git rev-parse HEAD)" bash .forgejo/module-ci.sh build "$_b") > "$_b/out.log" 2>&1 || _rc=$?
         if [ "$1" = ok ]; then _want=0; [ -f "$_b/.ci-out/module.zip" ] && _res=zip || _res=missing
         else _want=1; grep -q "stub build failed" "$_b/out.log" && _res=stub-failure || _res=missing; fi
         if [ "$([ "$_rc" = 0 ] && echo 0 || echo 1)" = "$_want" ] && [ "$_res" != missing ] \
-            && ! grep -q "unbound variable" "$_b/out.log" && grep -q 'kill-requested .*--reuid=1000 .*kill -9 -- -1' "$_b/setpriv.log"; then
+            && ! grep -q "unbound variable" "$_b/out.log" && grep -q 'kill-requested .*--reuid=1000 .*kill -9 -- -1' "$BW/kills"; then
             ok "module-ci.sh build step $1: exit as expected, build user's processes killed"
         else
-            ko "module-ci.sh build step $1 (rc=$_rc, $_res, kills: $(grep -c kill-requested "$_b/setpriv.log")): $(tail -n 2 "$_b/out.log" | tr '\n' ' ')"
+            ko "module-ci.sh build step $1 (rc=$_rc, $_res, kills: $(grep -c kill-requested "$BW/kills")): $(tail -n 2 "$_b/out.log" | tr '\n' ' ')"
         fi
     }
     build_step ok
     build_step failed
+    # kill_step <env|fails>: the process that kills runs as the build user, so what the build left running
+    # can read its environment until it is ended: nothing of the step (the forge's automatic token) is in it.
+    # A kill that fails stops the step. (_ is what bash itself adds for a command, its path.)
+    kill_step() {
+        _b="$BW/end-$1"; mkdir -p "$_b/.forgejo"
+        cp "$TUC_REPO/.forgejo/module-ci.sh" "$_b/.forgejo/"
+        printf 'build() { echo zip > "$OUT/module.zip"; }\n' > "$_b/.forgejo/module-ci.conf"
+        (cd "$_b" && git init -q && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm t) > /dev/null 2>&1
+        : > "$BW/kills"; : > "$BW/kill-env"; [ "$1" = env ] || : > "$BW/kill-fails"
+        _rc=0
+        (cd "$_b" && env PATH="$BW/bin:$PATH" SERVER_URL=https://forge.invalid REPOSITORY=owner/repo BASE_SHA="$(git rev-parse HEAD)" \
+            FORGEJO_TOKEN=fixture-a GITHUB_TOKEN=fixture-b X-FIXTURE=fixture-c bash .forgejo/module-ci.sh build "$_b") > "$_b/out.log" 2>&1 || _rc=$?
+        rm -f "$BW/kill-fails"
+        _names=$(grep -v -e '^PATH=' -e '^_=' "$BW/kill-env" | cut -d= -f1 | tr '\n' ' ')
+        if [ "$1" = env ]; then
+            if [ "$_rc" = 0 ] && grep -q -x -F "PATH=$BW/bin:$PATH" "$BW/kill-env" && [ -z "$_names" ]; then
+                ok "module-ci.sh build step: the kill of the build user gets no variable but PATH"
+            else ko "module-ci.sh build step: the kill of the build user gets no variable but PATH (rc=$_rc): $(printf '%.120s' "$_names")"; fi
+        elif [ "$_rc" != 0 ] && [ -s "$BW/kills" ]; then
+            ok "module-ci.sh build step: a kill that fails stops the step"
+        else ko "module-ci.sh build step: a kill that fails stops the step (rc=$_rc): $(tail -n 1 "$_b/out.log")"; fi
+    }
+    kill_step env
+    kill_step fails
     # link_step <case>: the build leaves a link in .ci-out (or .ci-out itself is one); root must
     # neither write through it nor read through it into the release text (5c0a1d7)
     link_step() {
@@ -780,7 +812,7 @@ EOF
         printf 'build() { echo zip > "$OUT/module.zip"; %s; }\n' "$_plant" > "$_b/.forgejo/module-ci.conf"
         (cd "$_b" && git init -q && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm t) > /dev/null 2>&1
         _rc=0
-        (cd "$_b" && env PATH="$BW/bin:$PATH" SETPRIV_LOG="$_b/setpriv.log" SERVER_URL=https://forge.invalid \
+        (cd "$_b" && env PATH="$BW/bin:$PATH" SERVER_URL=https://forge.invalid \
             REPOSITORY=owner/repo BASE_SHA="$(git rev-parse HEAD)" bash .forgejo/module-ci.sh build "$_b") > "$_b/out.log" 2>&1 || _rc=$?
         _desc=$(cat "$_b/.ci-out/desc" "$_b/.ci-out.real/desc" 2>/dev/null)
         if [ "$_rc" != 0 ] && grep -q 'is not a' "$_b/out.log" && [ "$(cat "$BW/victim-$1")" = victim ] \
@@ -813,8 +845,8 @@ EOF
         if [ "$(PATH="$BW/bin:$PATH" command -v setpriv)" != "$BW/bin/setpriv" ]; then
             ko "build step fc $1: setpriv stub not first on PATH, not run"; return
         fi
-        _rc=0
-        (cd "$_b" && env PATH="$BW/bin:$PATH" SETPRIV_LOG="$_b/setpriv.log" TMPDIR="$BW/fc-$1-tmp" SERVER_URL=https://forge.invalid \
+        _rc=0; : > "$BW/kills"
+        (cd "$_b" && env PATH="$BW/bin:$PATH" TMPDIR="$BW/fc-$1-tmp" SERVER_URL=https://forge.invalid \
             REPOSITORY=owner/repo BASE_SHA="$(git rev-parse HEAD)" GITHUB_ENV="$_a/envs.txt" GITHUB_PATH="$_a/pathcmd.txt" \
             GITHUB_OUTPUT="$_a/outputcmd.txt" GITHUB_STATE="$_a/statecmd.txt" GITHUB_STEP_SUMMARY="$_a/SUMMARY.md" \
             bash .forgejo/module-ci.sh build "$_b") > "$_b/out.log" 2>&1 || _rc=$?
@@ -826,7 +858,7 @@ EOF
                 ko "module-ci.sh build step: file-command files during the build (rc=$_rc): $(tr '\n' ' ' < "$_b/.ci-out/modes" 2>/dev/null) $(tail -n 1 "$_b/out.log")"
             fi
         elif [ "$_rc" != 0 ] && grep -q 'the build changed GITHUB_' "$_b/out.log" \
-            && grep -q 'kill-requested .*--reuid=1000 .*kill -9 -- -1' "$_b/setpriv.log"; then
+            && grep -q 'kill-requested .*--reuid=1000 .*kill -9 -- -1' "$BW/kills"; then
             ok "module-ci.sh build step: a build that writes the step's file-command file ($1) stops the build"
         else
             ko "module-ci.sh build step: a build that writes the step's file-command file ($1) (rc=$_rc): $(tail -n 1 "$_b/out.log")"
@@ -849,7 +881,7 @@ EOF
         printf 'echo "stub suite ran"\nexit %s\n' "$_x" > "$_b/tests/run.sh"
         (cd "$_b" && git init -q && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm t) > /dev/null 2>&1
         _rc=0
-        (cd "$_b" && env PATH="$BW/bin:$PATH" SETPRIV_LOG="$_b/setpriv.log" SERVER_URL=https://forge.invalid \
+        (cd "$_b" && env PATH="$BW/bin:$PATH" SERVER_URL=https://forge.invalid \
             REPOSITORY=owner/repo BASE_SHA="$(git rev-parse HEAD)" bash .forgejo/module-ci.sh build "$_b") > "$_b/out.log" 2>&1 || _rc=$?
         if [ "$1" = passes ] && [ "$_rc" = 0 ] && [ -f "$_b/.ci-out/module.zip" ] && grep -q 'stub suite ran' "$_b/out.log"; then
             ok "release build: a passing suite, then the zip"
@@ -876,7 +908,7 @@ EOF
             (cd "$_u" && printf 'up 2\n' > up && git -c user.name=t -c user.email=t@example.invalid commit -qam up2) > /dev/null 2>&1
         fi
         _base=$(git -C "$_b" rev-parse HEAD); _rc=0
-        (cd "$_b" && env PATH="$BW/bin:$PATH" SETPRIV_LOG="$_b/setpriv.log" SERVER_URL=https://forge.invalid \
+        (cd "$_b" && env PATH="$BW/bin:$PATH" SERVER_URL=https://forge.invalid \
             REPOSITORY=owner/repo BASE_SHA="$_base" bash .forgejo/module-ci.sh build "$_b") > "$_b/out.log" 2>&1 || _rc=$?
         _head=$(git -C "$_b" rev-parse HEAD)
         if [ "$1" = unmerged ] && [ "$_rc" != 0 ] && [ ! -e "$_b/.ci-out/build-ran" ] && [ "$_head" = "$_base" ] \
@@ -1587,4 +1619,172 @@ with zipfile.ZipFile(sys.argv[1], "w") as z: z.writestr("module.prop", "id=mod\n
   fi
 else
   skip "$RO_ROWS, $RD_ROWS (host-only: needs the forge of the rows above)"
+fi
+
+# -- release content (module-ci.sh build, then release): what is signed and published is the dispatched commit,
+# whatever the build user left in the work tree or the output folder; a project that lists no paths publishes the
+# zip its build left. And versionCode limit (release): root managers hold the number in 32 bits, 999999999 is the
+# last one released. Real: both modes as the workflow runs them, this repository's conf (without the upstream
+# check). Stand-ins: setpriv and chown of the build step above, the forge, commands and fixture of the release
+# blocks above. Each run has a forge of its own.
+PK_ROWS="release content"; NR_ROWS="release versionCode limit"
+if [ -s "${RF:-}/sha-before" ] && [ -x "${BW:-}/bin/setpriv" ] && command -v zip > /dev/null 2>&1; then
+  # the paths a phone gets; the picture has a name of its own here, in the conf too: the list is the conf's
+  PK_SHIP="META-INF sh webroot action.sh customize.sh module.prop post-fs-data.sh service.sh uninstall.sh picture.png"
+  # pk_commits: the commits of the scenarios on top of the fixture's. tests/run.sh does what the scenario has in job/suite-does
+  pk_commits() {
+    umask 022
+    ro_git checkout -q -f --detach "$RO_X" && cd "$RF/seed" && mkdir -p META-INF/com sh/empty webroot tests || return 1
+    for _f in META-INF/com/update-binary sh/common.sh webroot/index.html action.sh customize.sh post-fs-data.sh service.sh uninstall.sh picture.png README.md; do
+      echo "text of $_f" > "$_f" || return 1
+    done
+    echo "text of sh/tool" > sh/tool && chmod 755 sh/tool && : > sh/empty/.gitkeep || return 1
+    printf 'id=mod\nversion=v1.0\nversionCode=21\nauthor=a\nupdateJson=x\n' > module.prop
+    printf 'echo ran >> ../suite-ran\n[ ! -f ../suite-does ] || . ../suite-does\n' > tests/run.sh
+    sed -e 's/^UPSTREAM_URL=.*/UPSTREAM_URL=/' -e 's/trust-user-certs\.png/picture.png/g' "$TUC_REPO/.forgejo/module-ci.conf" > .forgejo/module-ci.conf
+    cp "$TUC_REPO/.forgejo/module-ci.sh" .forgejo/ && ro_commit pk-listed HEAD 60 || return 1
+    echo "later work" >> service.sh; echo "later work" > sh/later.sh
+    printf '{"version": "v1.0-ci8", "versionCode": 500}\n' > .forgejo/update.json
+    ro_commit pk-later HEAD 120 && ro_git checkout -q --detach "$RO_X" || return 1
+    printf 'ZIP_PREFIX=Mod\nprebuilt() {\n  mkdir up && printf "id=up\\nversion=v7\\nversionCode=70\\n" > up/module.prop && echo theirs > up/theirs || return 1\n  (cd up && zip -qr "$OUT/module.zip" .) && echo "example/up v7" > "$OUT/upstream-desc"\n}\n' > .forgejo/module-ci.conf
+    cp "$TUC_REPO/.forgejo/module-ci.sh" .forgejo/ && ro_commit pk-prebuilt HEAD 60 && ro_git checkout -q --detach "$RO_X" || return 1
+    printf 'ZIP_PREFIX=Mod\nbuild() { echo compiled > made; pack_paths module.prop made; }\n' > .forgejo/module-ci.conf
+    cp "$TUC_REPO/.forgejo/module-ci.sh" .forgejo/ && ro_commit pk-own HEAD 60 && ro_git checkout -q --detach "$RO_X" || return 1
+    printf 'ZIP_PREFIX=Mod\nVERSION_CODE_OFFSET=3\n' > .forgejo/module-ci.conf
+    ro_commit nr-offset HEAD 60 || return 1
+    for _f in 999999998 999999999 18446744073709551637; do
+      ro_git checkout -q --detach "$RO_X" && printf '{"version": "v1.0-ci8", "versionCode": %s}\n' "$_f" > .forgejo/update.json \
+        && ro_commit "nr-feed-$_f" HEAD 60 || return 1
+    done
+  }
+  # pk_run <dir> <commit>: the Build step, as the workflow calls it, then job/between, then the Release step
+  pk_run() {
+    umask 022
+    mv "$RF/$1/job/src" "$RF/$1/job/src-of-the-fixture" && git clone -q "$RF/seed" "$RF/$1/job/src" \
+      && git -C "$RF/$1/job/src" checkout -q --detach "$2" || return 1
+    _r=0
+    (cd "$RF/$1/job" && env PATH="$BW/bin:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 TMPDIR="$RF/$1/job/tmp" \
+      SERVER_URL=https://forge.invalid REPOSITORY=owner/repo BASE_SHA="$2" bash src/.forgejo/module-ci.sh build src) > "$RF/$1/build.log" 2>&1 || _r=$?
+    echo "$_r" > "$RF/$1/build-rc"; [ "$_r" = 0 ] || return 1
+    [ ! -f "$RF/$1/job/between" ] || (cd "$RF/$1/job" && . ./between) || return 1
+    ro_run "$1" 9 "$2"
+  }
+  # a zip with another version and one file more
+  cat > "$RF/other-zip.py" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("module.prop", "id=mod\nversion=v6.6\nversionCode=66\nauthor=a\nupdateJson=x\n"); z.writestr("sh/extra.sh", "extra\n")
+PY
+  pk_moved() { ro_new pk-moved "$(ro_sha pk-later)" && pk_run pk-moved "$(ro_sha pk-listed)"; }
+  pk_tree() {
+    ro_new pk-tree "$(ro_sha pk-listed)" || return 1
+    # the last line: a reader of this clone's history gets the changed tree for the dispatched commit
+    cat > "$RF/pk-tree/job/suite-does" <<'EOF'
+echo more >> service.sh; : > uninstall.sh; echo extra > sh/extra.sh; rm sh/common.sh; chmod 755 customize.sh
+git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m other && git replace "$BASE_SHA" HEAD
+EOF
+    pk_run pk-tree "$(ro_sha pk-listed)"
+  }
+  pk_out() {
+    ro_new pk-out "$(ro_sha pk-listed)" && printf 'python3 -I "%s" src/.ci-out/module.zip\n' "$RF/other-zip.py" > "$RF/pk-out/job/between" \
+      && pk_run pk-out "$(ro_sha pk-listed)"
+  }
+  pk_prebuilt() { ro_new pk-prebuilt "$(ro_sha pk-prebuilt)" && pk_run pk-prebuilt "$(ro_sha pk-prebuilt)"; }
+  pk_own() { ro_new pk-own "$(ro_sha pk-own)" && pk_run pk-own "$(ro_sha pk-own)"; }
+  # nr_run <dir> <built number> <commit of the run> <commit of main> [<number of the last release>]
+  nr_run() {
+    ro_new "$1" "$4" && python3 -I -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z: z.writestr("module.prop", "id=mod\nversion=v1.0\nversionCode=%s\nupdateJson=x\n" % sys.argv[2])' "$RF/$1/job/src/.ci-out/module.zip" "$2" || return 1
+    [ -z "${5:-}" ] || ro_put "$1" 8 v1.0-ci8 "$RO_LAST" false "$(printf 'Built by module-release #8 from x (fixture).\nversionCode %s\nsha256 x  Mod-v1.0-ci8.zip\nupdateJson x' "$5")" || return 1
+    ro_run "$1" 9 "$3"
+  }
+  # pk_zip <dir>: where the zip of the release this run made public is
+  pk_zip() {
+    python3 -I -S -c 'import json, sys
+for r in json.load(open(sys.argv[1] + "/state.json"))["rel"].values():
+    if r["id"] > 100 and not r["gone"] and not r["draft"]:
+        for n, i in r["assets"].items():
+            if n.endswith(".zip"): print("%s/asset-%s" % (sys.argv[1], i))' "$RF/$1"
+  }
+  # pk_same <dir> <commit>: the published zip has the names, folders, modes and texts of that commit's listed
+  # paths, without .gitkeep files; in module.prop the release step writes version, versionCode and updateJson
+  pk_same() {
+    _z=$(pk_zip "$1"); [ -n "$_z" ] || { echo "no public release" > "$RF/$1/differs"; return 1; }
+    python3 -I -S - "$_z" "$RF/seed" "$2" "$PK_SHIP" > "$RF/$1/differs" 2>&1 <<'PY'
+import subprocess, sys, zipfile
+path, repo, sha, ship = sys.argv[1:]
+def git(*a): return subprocess.run(["git", "-C", repo, *a], capture_output=True, check=True).stdout
+def own(text): return [l.split("=")[0] if l.split("=")[0] in ("versionCode", "updateJson") else l for l in text.decode().splitlines()]
+want = {}
+for l in git("ls-tree", "-r", sha).decode().splitlines():
+    meta, name = l.split("\t"); parts = name.split("/")
+    if parts[0] not in ship.split(): continue
+    for n in range(1, len(parts)): want["/".join(parts[:n]) + "/"] = (0o40755, b"")
+    if parts[-1] != ".gitkeep": want[name] = (int(meta.split()[0], 8), git("show", sha + ":" + name))
+z = zipfile.ZipFile(path)
+have = {i.filename: (i.external_attr >> 16, z.read(i)) for i in z.infolist()}
+want["module.prop"] = (want["module.prop"][0], own(want["module.prop"][1].replace(b"version=v1.0\n", b"version=v1.0-ci9\n")))
+if "module.prop" in have: have["module.prop"] = (have["module.prop"][0], own(have["module.prop"][1]))
+bad = [n for n in sorted(set(want) | set(have)) if want.get(n) != have.get(n)]
+print(" ".join("%s(%s)" % (n, "missing" if n not in have else "added" if n not in want else "mode %o" % have[n][0] if want[n][0] != have[n][0] else "text") for n in bad))
+sys.exit(1 if bad or len(have) != len(z.infolist()) else 0)
+PY
+  }
+  pk_row() {
+    _t=$1 _d=$2; shift 2
+    if "$@"; then ok "$_t"
+    else ko "$_t (build rc=$(cat "$RF/$_d/build-rc" 2>/dev/null), release rc=$(cat "$RF/$_d/rc.9" 2>/dev/null), releases: $(cat "$RF/$_d/releases" 2>/dev/null | tr '\n' ',')): $(cat "$RF/$_d/differs" 2>/dev/null) $(tail -n 1 "$RF/$_d/build.log" 2>/dev/null) $(tail -n 1 "$RF/$_d/log.9" 2>/dev/null)"; fi
+  }
+  if ! (pk_commits) > "$RF/pk.log" 2>&1; then
+    ko "$PK_ROWS, $NR_ROWS: the fixture commits could not be made: $(tail -n 2 "$RF/pk.log" | tr '\n' ' ')"
+  else
+    pk_i=0
+    for _f in pk_moved pk_tree pk_out pk_prebuilt pk_own \
+      "nr_run nr-offset-last 999999996 $(ro_sha nr-offset) $(ro_sha nr-offset)" "nr_run nr-offset-over 999999997 $(ro_sha nr-offset) $(ro_sha nr-offset)" \
+      "nr_run nr-wraps 18446744073709551637 $RO_X $RO_X" "nr_run nr-zeros 0000000021 $RO_X $RO_X" \
+      "nr_run nr-feed-last 21 $RO_X $(ro_sha nr-feed-999999998)" "nr_run nr-feed-over 21 $RO_X $(ro_sha nr-feed-999999999)" \
+      "nr_run nr-feed-long 21 $RO_X $(ro_sha nr-feed-18446744073709551637)" \
+      "nr_run nr-list-over 21 $RO_X $RO_X 999999999" "nr_run nr-list-long 21 $RO_X $RO_X 18446744073709551637"; do
+      # shellcheck disable=SC2086
+      $_f > "$RF/pk-scenario.$pk_i" 2>&1 &
+      pk_i=$((pk_i + 1)); [ $((pk_i % 4)) != 0 ] || wait
+    done
+    wait
+
+    # public with the content of the commit, or the job stopped and sent the forge nothing
+    pk_safe() { [ "$(cat "$RF/$1/build-rc")" = 0 ] && { pk_same "$1" "$2" || ro_refused "$1" 9; }; }
+    # main has moved since the dispatch: its update.json counts, its files do not, and only update.json changes there.
+    # The suite ran in the build step and only there: the release step holds the token and the key
+    pk_moved_ok() {
+      pk_same pk-moved "$(ro_sha pk-listed)" && ro_released pk-moved 9 "$(ro_sha pk-listed)" && [ "$(ro_vc pk-moved)" = 501 ] \
+        && [ "$(git -C "$RF/pk-moved/forge/owner/repo.git" diff --name-only "$(ro_sha pk-later)" main)" = .forgejo/update.json ] \
+        && [ "$(cat "$RF/pk-moved/job/suite-ran")" = ran ]
+    }
+    pk_prebuilt_ok() {
+      [ "$(rf_rc pk-prebuilt)" = 0 ] && [ "$(rf_rel pk-prebuilt v7-ci9)" = public ] && [ "$(unzip -p "$(pk_zip pk-prebuilt)" theirs)" = theirs ] \
+        && env RF_DIR="$RF/pk-prebuilt" RF_EXPECT=x RF_GIT="$_rf_git" python3 -I -S "$RF/forge.py" body v7-ci9 | sed -n 1p | grep -q -F '(example/up v7)'
+    }
+    pk_own_ok() { ro_released pk-own 9 "$(ro_sha pk-own)" && [ "$(unzip -p "$(pk_zip pk-own)" made)" = compiled ]; }
+    nr_released() { [ "$(rf_rc "$1")" = 0 ] && [ "$(rf_rel "$1")" = public ] && [ "$(ro_vc "$1")" = "$2" ]; }
+    # stopped with a line of its own, the forge is as before
+    nr_refused() { ro_refused "$1" 9 && grep -q '^ERROR: .' "$RF/$1/log.9"; }
+
+    pk_row "$PK_ROWS: the names, folders, modes and texts of the dispatched commit, main has moved since" pk-moved pk_moved_ok
+    pk_row "$PK_ROWS: the tests changed, emptied, added and removed files of the work tree: nothing of it is published" pk-tree pk_safe pk-tree "$(ro_sha pk-listed)"
+    pk_row "$PK_ROWS: another zip lies in the output folder after the build: nothing of it is published" pk-out pk_safe pk-out "$(ro_sha pk-listed)"
+    pk_row "$PK_ROWS: a project that takes a finished zip: that one is published, its source named" pk-prebuilt pk_prebuilt_ok
+    pk_row "$PK_ROWS: a project with a build of its own: the file it made is published" pk-own pk_own_ok
+
+    pk_row "$NR_ROWS: 999999996 built, 3 added: released as 999999999" nr-offset-last nr_released nr-offset-last 999999999
+    pk_row "$NR_ROWS: 999999997 built, 3 added: stops, nothing at the forge changes" nr-offset-over nr_refused nr-offset-over
+    pk_row "$NR_ROWS: a built number too long for the shell: stops, nothing at the forge changes" nr-wraps nr_refused nr-wraps
+    pk_row "$NR_ROWS: a built number of ten digits, zeros in front: stops, nothing at the forge changes" nr-zeros nr_refused nr-zeros
+    pk_row "$NR_ROWS: 999999998 in update.json: released as 999999999" nr-feed-last nr_released nr-feed-last 999999999
+    pk_row "$NR_ROWS: 999999999 in update.json: stops, nothing at the forge changes" nr-feed-over nr_refused nr-feed-over
+    pk_row "$NR_ROWS: 999999999 in the last release: stops, nothing at the forge changes" nr-list-over nr_refused nr-list-over
+    pk_row "$NR_ROWS: a number too long for the shell in update.json: stops, nothing at the forge changes" nr-feed-long nr_refused nr-feed-long
+    pk_row "$NR_ROWS: a number too long for the shell in the last release: stops, nothing at the forge changes" nr-list-long nr_refused nr-list-long
+  fi
+else
+  skip "$PK_ROWS, $NR_ROWS (host-only: needs zip and the blocks above)"
 fi
