@@ -723,7 +723,7 @@ fi
 
 # build step (module-ci.sh build): whatever the build user started is killed after the build,
 # failed or not. setpriv and chown are stubs: the stub records a kill and never runs it (here the
-# test user may well be the build uid, and `kill -9 -1` would end this session).
+# test user may well be the build uid, and `kill -9 -- -1` would end this session).
 if [ "$ASH_ONLY" = 1 ] || ! command -v bash >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
     skip "module-ci.sh build step (host-only: needs bash and git)"
 else
@@ -756,7 +756,7 @@ EOF
         if [ "$1" = ok ]; then _want=0; [ -f "$_b/.ci-out/module.zip" ] && _res=zip || _res=missing
         else _want=1; grep -q "stub build failed" "$_b/out.log" && _res=stub-failure || _res=missing; fi
         if [ "$([ "$_rc" = 0 ] && echo 0 || echo 1)" = "$_want" ] && [ "$_res" != missing ] \
-            && ! grep -q "unbound variable" "$_b/out.log" && grep -q 'kill-requested .*--reuid=1000 .*kill -9 -1' "$_b/setpriv.log"; then
+            && ! grep -q "unbound variable" "$_b/out.log" && grep -q 'kill-requested .*--reuid=1000 .*kill -9 -- -1' "$_b/setpriv.log"; then
             ok "module-ci.sh build step $1: exit as expected, build user's processes killed"
         else
             ko "module-ci.sh build step $1 (rc=$_rc, $_res, kills: $(grep -c kill-requested "$_b/setpriv.log")): $(tail -n 2 "$_b/out.log" | tr '\n' ' ')"
@@ -826,7 +826,7 @@ EOF
                 ko "module-ci.sh build step: file-command files during the build (rc=$_rc): $(tr '\n' ' ' < "$_b/.ci-out/modes" 2>/dev/null) $(tail -n 1 "$_b/out.log")"
             fi
         elif [ "$_rc" != 0 ] && grep -q 'the build changed GITHUB_' "$_b/out.log" \
-            && grep -q 'kill-requested .*--reuid=1000 .*kill -9 -1' "$_b/setpriv.log"; then
+            && grep -q 'kill-requested .*--reuid=1000 .*kill -9 -- -1' "$_b/setpriv.log"; then
             ok "module-ci.sh build step: a build that writes the step's file-command file ($1) stops the build"
         else
             ko "module-ci.sh build step: a build that writes the step's file-command file ($1) (rc=$_rc): $(tail -n 1 "$_b/out.log")"
