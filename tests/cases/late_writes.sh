@@ -435,3 +435,35 @@ test_certificate_costs_few_program_starts() {
   echo "programs started for each certificate: $each"
   [ "$each" -ge 1 ] && [ "$each" -le 5 ] || fail "programs started for each certificate: $each"
 }
+
+# To see whether it changed meanwhile, its size is enough: a wc -c can read the
+# whole file. Right are the size before the copy and one md5sum for what the
+# store was built from; the copy, searches for its text and the comparison with
+# the store do not count.
+test_certificate_is_not_read_once_more_to_see_a_change() {
+  mid_tools && [ -d /proc/self/fd ] || return 0
+  for row in "pem stat" "der stat" "pem no-stat" "der no-stat"; do
+    mid_new 33
+    mid_whole "${row% *}"
+    f="$TUC_USER/$OTHER_HASH.0"
+    cat "$TUC_ROOT/whole" >"$f"
+    {
+      [ "${row#* }" = stat ] || echo 'CMD_STAT=""'
+      for p in cat cksum dd head md5sum od tail wc; do
+        cat <<HOOK
+$p() {
+  case "\$* \$(readlink /proc/self/fd/0)" in *"$f"*) echo $p >>"\$R/reads" ;; esac
+  command $p "\$@"
+}
+HOOK
+      done
+    } >"$TUC_ROOT/hooks.sh"
+    mid_run --sync
+    assert_eq "$MID_RC" 0 "$row: sync"
+    mid_is_whole "$OTHER_HASH.0" || fail "$row: certificate not in the store"
+    sums=$(($(grep -c -x md5sum "$TUC_ROOT/reads")))
+    others=$(($(grep -c -v -x md5sum "$TUC_ROOT/reads")))
+    [ "$others" -ge 1 ] || fail "precondition: $row: no read was seen"
+    [ "$others" -le 1 ] && [ "$sums" -le 1 ] || fail "$row: read as a whole by: $(tr '\n' ' ' <"$TUC_ROOT/reads")"
+  done
+}

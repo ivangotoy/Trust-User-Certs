@@ -317,6 +317,25 @@ opened(async () => {
 J
 }
 
+# What an error says does not tell it from a list: a shell puts a "|" into its
+# message, and a command that is ended says nothing at all.
+test_error_with_a_pipe_or_without_a_word_is_not_shown_as_none_installed() {
+  msg_node || return 0
+  msg_dev
+  msg_page "pipe, no word" <<'J'
+before(() => { fs.writeFileSync(CUSTOM + CA_NAME, CA); });
+opened(async () => {
+  says('precondition: the card', list(), 'Proxy Root', true);
+  write('certs_fail', "service.sh[900]: syntax error: unexpected '|'\n");
+  await again();
+  says('with a pipe', list(), NONE, false);
+  write('certs_fail', '');
+  await again();
+  says('without a word', list(), NONE, false);
+});
+J
+}
+
 # -- what stays in the list of certificates --
 
 test_no_certificates_are_shown_as_none_installed() {
@@ -341,6 +360,24 @@ opened(async () => {
 });
 J
   done
+}
+
+# The page gets what a program writes to stderr together with the answer.
+test_warning_beside_no_certificates_is_shown_as_none_installed() {
+  msg_node || return 0
+  msg_dev
+  cat >>"$TUC_ROOT/hooks.sh" <<'H'
+case "$*" in
+  *--certs*) echo "WARNING: linker: something has text relocations" >&2 ;;
+esac
+H
+  msg_page "warning, no certificates" <<'J'
+opened(async () => {
+  p.is('as the page opens', list(), NONE);
+  await again();
+  p.is('read again', list(), NONE);
+});
+J
 }
 
 test_none_installed_is_shown_again_after_an_error() {
@@ -505,6 +542,37 @@ opened(async () => {
   p.is('after its end', look(T), 'expired');
 });
 J
+}
+
+# By itself, one after the other, also where there is no md5sum (the page then
+# has no CERTS_ID to go by). The list is read for an end once, not ever after.
+test_certificate_that_ends_on_an_open_page_turns_to_expired_by_itself() {
+  msg_node || return 0
+  for md5 in with without; do
+    msg_dev
+    [ "$md5" = with ] || : >"$TUC_ROOT/no_md5sum"
+    msg_page "ends on an open page, $md5 md5sum" <<'J'
+const T = ['2026-06-15 12:00:30', '2026-06-15 12:05:00', '2026-06-16 01:00:00'];
+const looks = () => T.map(look).join(' ');
+const asked = () => p.cmds.filter((c) => c.includes('--certs')).length;
+before(() => { clock('2026-06-15 12:00:00'); ending(T); });
+opened(async () => {
+  p.is('at first', looks(), 'valid valid valid');
+  clock('2026-06-15 12:00:31');
+  await comeBack();
+  p.is('the first has ended', looks(), 'expired valid valid');
+  const n = asked();
+  await comeBack();
+  if (!fs.existsSync(ROOT + 'no_md5sum')) p.is('times read after that', asked() - n, 0);
+  clock('2026-06-15 12:05:01');
+  await p.later(31000);
+  p.is('the second has ended', looks(), 'expired expired valid');
+  clock('2026-06-16 01:00:01');
+  await comeBack();
+  p.is('the third, the next day', looks(), 'expired expired expired');
+});
+J
+  done
 }
 
 # -- what stays of the dates --
