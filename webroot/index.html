@@ -1135,7 +1135,8 @@ function renderLogs() {
     return true;
   });
 
-  if (!filtered.length) {
+  // Separators and empty lines pass every filter, but are no entries.
+  if (!filtered.some(function (l) { return l.trim() && l.trim().indexOf('===') !== 0; })) {
     body.innerHTML = '<span class="log-empty">no entries match the current filters</span>';
     return;
   }
@@ -1157,7 +1158,7 @@ function renderLogs() {
 async function clearLog() {
   if (!confirm('Clear the log file? This cannot be undone.')) return;
   try {
-    await svc('--clear-log', 20000);
+    if (parseKV(await svc('--clear-log', 20000)).rc !== '0') throw new Error('not cleared');
     rawLines = [];
     renderLogs();
     renderLogSize(0);
@@ -1282,14 +1283,15 @@ function derParseCert(b64) {
     return fields;
   }
 
+  // The day and, right behind it, the time: 2026-01-31235959Z
   function parseTime(val) {
     var s = new TextDecoder().decode(val);
     if (s.length === 13) {
       var yy = parseInt(s.slice(0, 2), 10);
       var year = yy < 50 ? 2000 + yy : 1900 + yy;
-      return year + '-' + s.slice(2, 4) + '-' + s.slice(4, 6);
+      return year + '-' + s.slice(2, 4) + '-' + s.slice(4);
     }
-    return s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8);
+    return s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6);
   }
 
   var all = derParseLen(d, 1);
@@ -1322,8 +1324,9 @@ function derParseCert(b64) {
     o: subject.O || '',
     issuer: issuer.CN || issuer.O || issuer.OU || '',
     serial: serial,
-    notBefore: notBefore,
-    notAfter: notAfter,
+    notBefore: notBefore.slice(0, 10),
+    notAfter: notAfter.slice(0, 10),
+    ends: notAfter,
     hash: hash,
     fmt: cb.fmt
   };
@@ -1335,10 +1338,60 @@ function certNameOk(name, hash) {
   return !!m && m[1] === hash;
 }
 
+// The name each wrongly named file needs (action.sh and cert_new_name in
+// sh/inject.sh say the same), by its place in lines; '' for a wrong number
+// whose gap another file has or is told to fill. names.away: another file with
+// that name has to go first. files: those of the snapshot, the custom folder
+// and the store.
+function certNewNames(lines, files) {
+  var has = {}, told = {}, names = [], bad = [], listed = {}, away = {}, base = /\/\.\.\/base_certs\//;
+  names.away = [];
+  // The store is asked for what has no line here only: a file deleted since
+  // the last sync is still in it.
+  var all = files.some(function (f) { return base.test(f); });
+  lines.forEach(function (line, i) {
+    var p = line.split('|');
+    if (p.length < 4) { all = false; return; }
+    var b64 = p.pop(), state = p.pop(), user = p.pop() === 'user', name = p.join('|'), id = b64, hash = '', key = false;
+    try { hash = derParseCert(b64).hash; id = certBytes(b64).d.join(); } catch (e) {
+      try { key = /-----.*PRIVATE KEY/.test(atob(b64)) && !/-----BEGIN [A-Z0-9 ]*CERTIFICATE-----/.test(atob(b64)); } catch (e2) {}
+    }
+    listed['/' + name] = true;
+    // A key alone never gets into the store, one of another hash has to move.
+    if (key || (hash && !certNameOk(name, hash))) away['/' + name] = away['/' + name] || !user;
+    else if (id) (has['/' + name] = has['/' + name] || []).push(id);
+    var gap = certNameOk(name, hash) ? state.slice(1) : '';
+    if (!hash || (certNameOk(name, hash) && !gap)) return;
+    bad.push({ i: i, hash: hash, id: id, gap: gap, user: user, turn: state === 'x' ? 4 : (gap ? 2 : 0) + (user ? 1 : 0) });
+  });
+  files.forEach(function (f) {
+    var n = f.slice(f.lastIndexOf('/'));
+    if (base.test(f) || (!listed[n] && (!all || f === STATUS.CUSTOM_DIR + n))) has[n] = has[n] || ['?'];
+  });
+  [0, 1, 2, 3, 4].forEach(function (turn) {
+    bad.forEach(function (b) {
+      if (b.turn !== turn) return;
+      var n = b.gap || 0, f = '/' + b.hash + '.';
+      var other = function (id) { return id !== b.id; };
+      var taken = function () { return (has[f + n] || []).some(other) || other(told[f + n] || b.id); };
+      while (!b.gap && taken()) n++;
+      if (taken()) { names[b.i] = ''; return; }
+      names.away[b.i] = away[f + n] && !b.user;
+      told[f + n] = b.id;
+      names[b.i] = b.hash + '.' + n;
+    });
+  });
+  return names;
+}
+
 // ── Certificates ─────────────────────────────────────────────────────────────
 // _certsId: the CERTS_ID the cards were read at, null = read them again.
 // _certsKey: what the cards show; the same text is not drawn twice.
-var _certsId = null, _certsKey = null, _certsRun = 0;
+// _certsEnd: when the next of them ends, which changes its card too.
+var _certsId = null, _certsKey = null, _certsRun = 0, _certsEnd = '';
+
+// The time as parseTime writes it, without the Z: 2026-01-31235959
+function utcNow() { return new Date().toISOString().replace(/T|:|\..*/g, ''); }
 
 // quiet: by itself, without "loading…"; if it fails, the cards stay.
 async function refreshCerts(quiet) {
@@ -1351,7 +1404,14 @@ async function refreshCerts(quiet) {
   }
   var raw;
   try {
-    raw = await svc('--certs', 60000);
+    // Without certificates --certs prints nothing, so an error shows in its
+    // status only. The cards of a list that was cut short are still shown.
+    // And the files that can have the name another one needs (certNewNames),
+    // those that are not empty. Only the lines of --certs hold a "|".
+    raw = await svc('--certs && echo rc=0' + (STATUS.STORE_DIR
+      ? "; grep -l '^' " + STATUS.CUSTOM_DIR + '/../base_certs/* ' + STATUS.CUSTOM_DIR + '/* ' +
+        STATUS.STORE_DIR + "/* 2>/dev/null | tr '|' '?'" : ''), 60000);
+    if (!/^rc=0$|\|.*\|.*\|/m.test(raw)) throw new Error('no list');
   } catch (e) {
     if (run !== _certsRun) return;
     _certsId = null;
@@ -1360,10 +1420,10 @@ async function refreshCerts(quiet) {
   }
   if (run !== _certsRun) return; // a newer read is on its way
   _certsId = id;
-  var today = new Date().toISOString().slice(0, 10);
-  var key = today + '\n' + (raw || '');
-  if (key === _certsKey) return;
-  _certsKey = key;
+  var now = utcNow();
+  if (raw === _certsKey && now <= _certsEnd) return;
+  _certsKey = raw;
+  _certsEnd = '9999-99';
 
   var lines = (raw || '').split('\n').filter(function (l) { return l.indexOf('|') >= 0; });
   if (!lines.length) {
@@ -1372,8 +1432,9 @@ async function refreshCerts(quiet) {
   }
 
   var cards = [];
+  var newNames = certNewNames(lines, raw.split('\n').filter(function (l) { return l[0] === '/' && l.indexOf('|') < 0; }));
 
-  lines.forEach(function (line) {
+  lines.forEach(function (line, i) {
     var parts = line.split('|');
     if (parts[0] === '+more' && parts.length === 3) {
       cards.push(
@@ -1402,7 +1463,8 @@ async function refreshCerts(quiet) {
       return;
     }
 
-    var expired = cert.notAfter < today;
+    var expired = cert.ends < now;
+    if (!expired && cert.ends < _certsEnd) _certsEnd = cert.ends;
     // In the store under a name Android never looks up: not really trusted.
     var hashOk = certNameOk(name, cert.hash);
     var badName = !hashOk || !!gap;
@@ -1429,8 +1491,10 @@ async function refreshCerts(quiet) {
           '<div class="cert-meta">' +
             '<div class="cert-row">file &nbsp;<b>' + esc(name) + '</b> &nbsp;' + esc(cert.fmt) + '</div>' +
             (badName
-              ? '<div class="cert-row cert-expired">Android ignores this name - rename it to &nbsp;<b>' +
-                esc(cert.hash) + '.' + (hashOk && gap ? gap[1] : '0') + '</b></div>'
+              ? '<div class="cert-row cert-expired">Android ignores this name ' + (newNames[i]
+                ? '- rename it to &nbsp;<b>' + esc(newNames[i]) + '</b></div>' + (newNames.away[i]
+                  ? '<div class="cert-row cert-expired">move the file that has this name away first</div>' : '')
+                : 'while a number before it is missing</div>')
               : '') +
             (cert.issuer && cert.issuer !== cert.cn
               ? '<div class="cert-row">issued by &nbsp;<b>' + esc(cert.issuer) + '</b></div>'
@@ -1472,7 +1536,7 @@ async function liveRefresh() {
   _live = true;
   try {
     await refreshStatus();
-    if (!STATUS.CERTS_ID || STATUS.CERTS_ID !== _certsId) await refreshCerts(true);
+    if (!STATUS.CERTS_ID || STATUS.CERTS_ID !== _certsId || utcNow() > _certsEnd) await refreshCerts(true);
   } finally {
     _live = false;
   }

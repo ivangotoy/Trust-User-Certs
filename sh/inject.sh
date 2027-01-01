@@ -113,6 +113,21 @@ poll_fingerprint() {
   fi
 }
 
+# sync_state - what the trust store is built from: the fingerprint and, with
+# md5sum, the content, as another certificate can have the same size and time.
+# Read at a sync and a watcher start only. A link in the user dir is not staged.
+sync_state() {
+  poll_fingerprint
+  [ -n "$CMD_MD5SUM" ] || return 0
+  set --
+  for _sy_f in "$USER_CERT_DIR"/* "$CUSTOM_CERT_DIR"/*; do
+    [ -f "$_sy_f" ] || continue
+    [ "${_sy_f%/*}" = "$USER_CERT_DIR" ] && [ -L "$_sy_f" ] && continue
+    set -- "$@" "$_sy_f"
+  done
+  [ $# -eq 0 ] || $CMD_MD5SUM "$@" 2>/dev/null
+}
+
 # change_missed - true if the certificates changed after the trust store was
 # last built (Live Sync was off, or the watcher had not started yet), or that
 # build failed. Only for an overlay that is mounted: a starting watcher
@@ -120,7 +135,7 @@ poll_fingerprint() {
 change_missed() {
   guard_blocked && return 1
   is_mounted "$(trust_store_dir)" || return 1
-  [ "$(cat "$SYNC_STATE_FILE" 2>/dev/null)" != "$(poll_fingerprint)" ]
+  [ "$(cat "$SYNC_STATE_FILE" 2>/dev/null)" != "$(sync_state)" ]
 }
 
 # ── Pristine snapshot of the OS trust store ───────────────────────────────────
@@ -201,6 +216,57 @@ cert_same() {
   fi
   unset _cs_a _cs_b
   return "$_cs_rc"
+}
+
+# cert_tell <file> <name> - notes in CERT_TOLD (emptied by the caller) that this
+# certificate is told to take the name. rc 1 if another one was told it before.
+cert_tell() {
+  _ct_id=$(cert_b64 "$1") || _ct_id=$1
+  case "$CERT_TOLD" in
+    *" $2=$_ct_id "*) _ct_rc=0 ;;
+    *" $2="*) _ct_rc=1 ;;
+    *) CERT_TOLD="$CERT_TOLD $2=$_ct_id " _ct_rc=0 ;;
+  esac
+  unset _ct_id
+  return "$_ct_rc"
+}
+
+# cert_name_free <file> <name> <store> - true if no other certificate keeps that
+# name: a stock one (<store> without a snapshot), or one in the folders. Those
+# too, as one a rule keeps out, or that waits for its sync, is not in the store.
+# A private key alone never gets there, and a file with the name of another
+# hash has to move itself: if such a file is in the way, CERT_NOTE says so.
+cert_name_free() {
+  CERT_NOTE=""
+  for _nf_f in "$BASE_CERT_DIR"/*; do break; done
+  if [ -e "$_nf_f" ]; then _nf_f=$BASE_CERT_DIR; else _nf_f=$3; fi
+  if [ -s "$_nf_f/$2" ] && ! cert_same "$1" "$_nf_f/$2"; then
+    unset _nf_f
+    return 1
+  fi
+  for _nf_f in "$CUSTOM_CERT_DIR" "$USER_CERT_DIR"; do
+    [ -s "$_nf_f/$2" ] && ! cert_same "$1" "$_nf_f/$2" || continue
+    if ! key_only "$_nf_f/$2"; then
+      cert_name_ok "$_nf_f/$2"
+      [ $? = 1 ] || { unset _nf_f; return 1; }
+    fi
+    [ "$_nf_f" != "$CUSTOM_CERT_DIR" ] || [ "${1%/*}" != "$_nf_f" ] ||
+      CERT_NOTE=" (move the file that has this name away first)"
+  done
+  unset _nf_f
+  return 0
+}
+
+# cert_new_name <file> <hash> <store> - sets CERT_NAME to the name a file of
+# another name needs: <hash>.<n> with the first number that is free and that no
+# other certificate was told (CERT_NOTE: see cert_name_free).
+cert_new_name() {
+  _nn_i=0
+  while CERT_NAME="$2.$_nn_i"; do
+    _nn_i=$((_nn_i + 1))
+    cert_name_free "$1" "$CERT_NAME" "$3" && cert_tell "$1" "$CERT_NAME" && break
+  done
+  unset _nn_i
 }
 
 # ── Exclusion rules (AdGuard & friends) ───────────────────────────────────────
@@ -352,11 +418,13 @@ cert_is_excluded() {
 
 # stage_file <file> <stage> - copies one certificate into the stage, of a user
 # or custom PEM file its first certificate alone (pem_cert); the stock ones
-# have text around them and stay as they are. rc 1 if it did not arrive whole.
+# have text around them and stay as they are. rc 1 if it did not arrive whole,
+# or changed meanwhile (STAGE_AGAIN, see stage_certs).
 stage_file() {
   _sg_t="$2/${1##*/}"
   _sg_n=$(wc -c 2>/dev/null <"$1")
   _sg_c=0
+  _sg_s=""
   case "${1%/*}" in
     "$USER_CERT_DIR" | "$CUSTOM_CERT_DIR") _sg_c=$(pem_cert "$1" | wc -c) ;;
   esac
@@ -365,11 +433,27 @@ stage_file() {
     pem_cert "$1" 2>/dev/null >"$_sg_t"
   else
     cp -f "$1" "$2"/ 2>/dev/null
+    # The source again with the copy: completed right after it was copied, it
+    # would be cut in the stage and have the size read above. -L for a link
+    # only, the stat of Android 7 does not know it.
+    if [ -L "$1" ]; then _sg_o=-Lc; else _sg_o=-c; fi
+    [ -z "$CMD_STAT" ] || _sg_s=$($CMD_STAT "$_sg_o" %s "$1" "$_sg_t" 2>/dev/null)
   fi
-  [ -n "$_sg_n" ] && [ "$_sg_n" = "$(wc -c 2>/dev/null <"$_sg_t")" ]
+  [ -n "$_sg_s" ] && [ -f "$_sg_t" ] || _sg_s="$((_sg_n)) $(wc -c 2>/dev/null <"$_sg_t")"
+  [ -n "$_sg_n" ] && [ "$((_sg_n))" = "${_sg_s##*[!0-9]}" ]
   _sg_rc=$?
-  [ "$_sg_rc" = 0 ] || log_error "Staging failed: ${1##*/} was not copied whole (is /data full?)"
-  unset _sg_t _sg_c _sg_n
+  if [ -n "$_sg_n" ] && [ "$((_sg_n))" != "${_sg_s%%[!0-9]*}" ]; then
+    _sg_rc=1
+    if [ -z "$STAGE_AGAIN" ]; then
+      log_info "${1##*/} changed while it was copied - staging once more"
+    else
+      log_error "Staging failed: ${1##*/} changed again while it was copied"
+    fi
+    STAGE_AGAIN=1
+  elif [ "$_sg_rc" != 0 ]; then
+    log_error "Staging failed: ${1##*/} was not copied whole (is /data full?)"
+  fi
+  unset _sg_t _sg_c _sg_n _sg_s _sg_o
   return "$_sg_rc"
 }
 
@@ -380,6 +464,7 @@ copy_custom_certs() {
   _cc_dst="$1"
   [ -d "$CUSTOM_CERT_DIR" ] || return 0
   dir_has_files "$CUSTOM_CERT_DIR" || return 0
+  CERT_TOLD=""
 
   for _cc_f in "$CUSTOM_CERT_DIR"/*; do
     [ -f "$_cc_f" ] || continue
@@ -394,7 +479,8 @@ copy_custom_certs() {
       _cc_hash=$(cert_name_hash "$_cc_f")
       _cc_rc=$?
       if [ -n "$_cc_hash" ]; then
-        log_warn "Custom cert '$_cc_base' has the wrong file name - Android ignores it, rename it to $_cc_hash.0"
+        cert_new_name "$_cc_f" "$_cc_hash" "$_cc_dst"
+        log_warn "Custom cert '$_cc_base' has the wrong file name - Android ignores it, rename it to $CERT_NAME$CERT_NOTE"
       elif [ "$_cc_rc" != 2 ]; then
         log_warn "Custom cert '$_cc_base' is not named <subject_hash_old>.0 - Android ignores it"
       fi
@@ -419,7 +505,12 @@ copy_custom_certs() {
   for _cc_f in "$CUSTOM_CERT_DIR"/*; do
     [ -f "$_cc_f" ] && _cc_hash=$(cert_gap "$_cc_f" "$_cc_dst") && cert_name_ok "$_cc_f" && ! key_only "$_cc_f" || continue
     _cc_base="${_cc_f##*/}"
-    log_warn "Custom cert '$_cc_base' has a number Android never reaches - rename it to ${_cc_base%.*}.$_cc_hash"
+    _cc_hash="${_cc_base%.*}.$_cc_hash"
+    if cert_name_free "$_cc_f" "$_cc_hash" "$_cc_dst" && cert_tell "$_cc_f" "$_cc_hash"; then
+      log_warn "Custom cert '$_cc_base' has a number Android never reaches - rename it to $_cc_hash$CERT_NOTE"
+    else
+      log_warn "Custom cert '$_cc_base' has a number Android never reaches while one before it is missing"
+    fi
   done
 
   log_debug "Custom certs staged from $CUSTOM_CERT_DIR"
@@ -428,15 +519,22 @@ copy_custom_certs() {
 }
 
 # ── Build the full certificate set ────────────────────────────────────────────
-# Returns 1 if any copy came up short (a full /data, say). The callers then
+# Returns 1 if any copy came up short (a full /data, say), or a certificate
+# changed while it was copied, also in the second try. The callers then
 # leave the trust store alone: sync_store and inject_low delete whatever is not
 # staged, and a mount of a short stage would hide the stock certificates from
 # every app.
 stage_certs() {
+  STAGE_AGAIN=""
+  # From the start, as what the file holds by now can be a private key. Only
+  # once, or a file that goes on growing would hold the sync.
+  _stage_certs || { [ -n "$STAGE_AGAIN" ] && _stage_certs; }
+}
+_stage_certs() {
   # Taken before anything is read, so a change made meanwhile differs from
   # it. Kept only once verify_inject finds the store right.
   rm -f "$SYNC_STATE_FILE" 2>/dev/null
-  SYNC_STATE=$(poll_fingerprint)
+  SYNC_STATE=$(sync_state)
 
   refresh_base_certs || return 1
 

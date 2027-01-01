@@ -3,7 +3,8 @@
 //
 //   const { cert, pem, hash, cardsOf } = require(process.env.TUC_REPO + '/tests/certs.js');
 //
-//   cert(subject, { issuer, serial, from, to })  the DER bytes of a certificate
+//   cert(subject, { issuer, serial, from, to })  the DER bytes of a certificate;
+//                  from and to are a day, or a moment "2020-01-01 12:30:00" (UTC)
 //   pem(der)       the same as text
 //   hash(subject)  the name Android looks it up under, without the number
 //   cardsOf(page)  one object per card, in the order of the page:
@@ -51,7 +52,11 @@ const nameOf = (text) => tlv(SEQ, ...text.split(', ').map((part) =>
   tlv(SET, ...part.split('+').map(field).sort(Buffer.compare))));
 
 const ED25519 = tlv(SEQ, tlv(OID, hex('2b6570')));
-const day = (d) => tlv(0x17, Buffer.from(d.slice(2).replace(/-/g, '') + '000000Z'));
+// RFC 5280, 4.1.2.5: two digits for the years 1950 to 2049, else four.
+const time = (t) => {
+  const s = (t.length === 10 ? t + '000000' : t).replace(/[-: ]/g, '') + 'Z';
+  return s >= '1950' && s < '2050' ? tlv(0x17, Buffer.from(s.slice(2))) : tlv(0x18, Buffer.from(s));
+};
 const cert = (subject, { issuer = subject, serial = '1a2b', from = '2020-01-01', to = '2049-01-01' } = {}) =>
   tlv(SEQ,
     tlv(SEQ,
@@ -59,7 +64,7 @@ const cert = (subject, { issuer = subject, serial = '1a2b', from = '2020-01-01',
       tlv(0x02, hex(serial)),
       ED25519,
       nameOf(issuer),
-      tlv(SEQ, day(from), day(to)),
+      tlv(SEQ, time(from), time(to)),
       nameOf(subject),
       tlv(SEQ, ED25519, tlv(0x03, Buffer.alloc(33, 0)))),
     ED25519,
