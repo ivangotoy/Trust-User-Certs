@@ -340,6 +340,9 @@ test_idle_poll_and_status_cost_no_more_with_more_certificates() {
       i=$((i + 1))
     done
     st_boot
+    # Run as root, the boot removes the empty user folder, and the first watcher
+    # start syncs for that. Not counted.
+    st_watch
     st_log_programs
     st_programs st_watch 1
     short=$(wc -l <"$TUC_ROOT/programs")
