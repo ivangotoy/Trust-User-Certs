@@ -3,7 +3,8 @@
 #
 #   module-ci.sh build <workdir>    no forge token: check that upstream is merged, build the zip
 #                                   (the build runs as an unprivileged user)
-#   module-ci.sh release <workdir>  forge token: version + updateJson into the zip, release text
+#   module-ci.sh release <workdir>  forge token: pack the dispatched commit (PACK_PATHS, else the zip of
+#                                   the build), version + updateJson into the zip, release text
 #                                   (changelog link, commits since the previous release),
 #                                   Ed25519 signature <zip>.sig (key RELEASE_SIGN_KEY, checked with
 #                                   the public key committed at SIGN_PUB), draft -> upload zip and
@@ -22,6 +23,8 @@
 # Per-repo settings: .forgejo/module-ci.conf (sourced shell)
 #   UPSTREAM_URL, UPSTREAM_BRANCH   upstream that must be merged into main before a release ("" = none)
 #   ZIP_PREFIX                      release zip name prefix
+#   PACK_PATHS                      what the zip holds, for pack_paths in build(); the release step packs
+#                                   it again from its own clone ("" = the zip of the build is released)
 #   VERSION_CODE_FLOOR              lowest versionCode allowed to release
 #   VERSION_CODE_OFFSET             added to the built versionCode (default 0); the release is then
 #                                   raised to one above the update.json at main's tip and every
@@ -102,7 +105,7 @@ print(tag)'; }
 pack_paths() { (cd "$WORK" && zip -qr9 -X "$OUT/module.zip" "$@" -x '*/.gitkeep'); }
 load_conf() {
     UPSTREAM_URL="" UPSTREAM_BRANCH="" ZIP_PREFIX="${REPOSITORY#*/}" VERSION_CODE_FLOOR=0 VERSION_CODE_OFFSET=0
-    UPDATE_JSON_PATH=".forgejo/update.json" SYNC_ROOT_PROP="" CHANGELOG_PATH=""
+    UPDATE_JSON_PATH=".forgejo/update.json" SYNC_ROOT_PROP="" CHANGELOG_PATH="" PACK_PATHS=""
     . "$1"
 }
 
@@ -173,8 +176,9 @@ if [ "$MODE" = build ]; then
     ) || build_rc=$?
     # nothing the build user started outlives the build, whether it failed or not
     # With the "--": the kill of procps-ng 4.0.4 (Ubuntu) refuses "-9 -1". A failure stops the step below
+    # env -i: what still runs can read the environment of this process, the job's automatic token is in the step's
     kill_rc=0
-    setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups kill -9 -- -1 || kill_rc=$?
+    env -i PATH="$PATH" setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups kill -9 -- -1 || kill_rc=$?
     fc_bad=""
     for v in $FC_VARS; do
         f="${!v:-}"
@@ -259,13 +263,21 @@ SRC_SHA="$BASE_SHA"
 # sed reads to the end: a reader that exits after the first line (head -n1) can kill the writer with
 # SIGPIPE, and pipefail would stop the release on it
 DESC="$(head -c 200 "$OUT/desc" | sed -n 1p | tr -cd '[:print:]')"
-cp "$OUT/module.zip" "$REL/module.zip"
+if [ -n "$PACK_PATHS" ]; then
+    # not the zip of the build: its user ran the tests and could change the work tree and OUT
+    git worktree add -q --detach "$REL/tree" "$SRC_SHA"
+    WORK="$REL/tree" OUT="$REL" pack_paths $PACK_PATHS
+else
+    cp "$OUT/module.zip" "$REL/module.zip"
+fi
 
 # version and updateJson inside the zip
 unzip -p "$REL/module.zip" module.prop > "$REL/built.prop" || die "zip has no module.prop at its root"
 BUILT_VERSION="$(prop_get version "$REL/built.prop")"
 BUILT_VC="$(prop_get versionCode "$REL/built.prop")"
-case "$BUILT_VC" in ''|*[!0-9]*) die "built versionCode '$BUILT_VC' is not a number" ;; esac
+# nine digits at most, here and below: root managers hold the number in 32 bits, no phone is offered one after the
+# largest of them, and a longer one wraps in the shell
+case "$BUILT_VC" in ''|*[!0-9]*|??????????*) die "built versionCode '$BUILT_VC' is not a number of at most nine digits" ;; esac
 VERSION="$(printf '%s' "$BUILT_VERSION" | sed -E 's/-(fork|ci)[0-9]+$//')-ci$RUN_NUMBER"
 VC=$((BUILT_VC + VERSION_CODE_OFFSET))
 # Never at or below what is already offered: the update.json at main's tip (this clone) and the
@@ -276,13 +288,14 @@ if git cat-file -e "HEAD:$UPDATE_JSON_PATH" 2>/dev/null; then
 fi
 REL_LIST="$(api GET "/releases?limit=50")" || die "cannot read the release list"
 REL_VC="$(printf '%s' "$REL_LIST" | release_vc)" || die "cannot read the release list"
-case "$LAST_VC" in ''|*[!0-9]*) die "versionCode '$LAST_VC' of $UPDATE_JSON_PATH is not a number" ;; esac
-case "$REL_VC" in ''|*[!0-9]*) die "versionCode '$REL_VC' of the release list is not a number" ;; esac
+case "$LAST_VC" in ''|*[!0-9]*|??????????*) die "versionCode '$LAST_VC' of $UPDATE_JSON_PATH is not a number of at most nine digits" ;; esac
+case "$REL_VC" in ''|*[!0-9]*|??????????*) die "versionCode '$REL_VC' of the release list is not a number of at most nine digits" ;; esac
 [ "$REL_VC" -le "$LAST_VC" ] || LAST_VC=$REL_VC
 if [ "$VC" -le "$LAST_VC" ]; then
     log "versionCode $VC is not above $LAST_VC (update.json on main or a published release): using $((LAST_VC + 1))"
     VC=$((LAST_VC + 1))
 fi
+[ "$VC" -le 999999999 ] || die "versionCode $VC is above 999999999"
 [ "$VC" -ge "$VERSION_CODE_FLOOR" ] || die "versionCode $VC is below the floor $VERSION_CODE_FLOOR"
 # A re-run keeps its commit: one without the work of the newest release would be offered to the phones as
 # its update. Older is a commit before the released one, or one of a side branch that main merged later
