@@ -757,9 +757,11 @@ log_warn() { [ "$LOG_LEVEL_VAL" -ge 1 ] && _log WARN "$*"; return 0; }
 log_info() { [ "$LOG_LEVEL_VAL" -ge 1 ] && _log INFO "$*"; return 0; }
 log_debug() { [ "$LOG_LEVEL_VAL" -ge 2 ] && _log DEBUG "$*"; return 0; }
 
+# Its status counts, so it is echo: under mksh printf is a program, and the one
+# of busybox ends with 0 on a full disk too.
 _log_sep() {
   mkdir -p "$LOG_DIR" 2>/dev/null
-  printf '=== %s %s ===\n' "$(_ts)" "$1" >>"$LOG_FILE" 2>/dev/null
+  echo "=== $(_ts) $1 ===" >>"$LOG_FILE" 2>/dev/null
 }
 log_sep() { [ "$LOG_LEVEL_VAL" -ge 1 ] && _log_sep "$*"; return 0; }
 
