@@ -21,12 +21,6 @@ TUC_REAL_GREP=$(command -v grep)
 
 make_stubs() {
   mkdir -p "$TUC_STUBS"
-  # mkdir of uutils 0.10 (Ubuntu 26.04) can succeed for two callers at once. The
-  # module's locks and the rows that run side by side need one winner, as on a
-  # phone: where GNU mkdir is there under its second name, it is used.
-  if command -v gnumkdir >/dev/null 2>&1; then
-    ln -s "$(command -v gnumkdir)" "$TUC_STUBS/mkdir"
-  fi
   # getprop <name>: values come from the environment of the test.
   cat >"$TUC_STUBS/getprop" <<'EOF'
 #!/bin/sh
@@ -235,6 +229,13 @@ printf 'chmod %s\n' "$*" >>"$TUC_CALLS"
 exec "$TUC_REAL_CHMOD" "$@"
 EOF
   for f in "$TUC_STUBS"/*; do "$TUC_REAL_CHMOD" 755 "$f"; done
+  # mkdir of uutils 0.10 (Ubuntu 26.04) can succeed for two callers at once. The
+  # module's locks and the rows that run side by side need one winner, as on a
+  # phone: where GNU mkdir is there under its second name, it is used.
+  # Made after the loop above: chmod follows a link to the file of the host.
+  if command -v gnumkdir >/dev/null 2>&1; then
+    ln -s "$(command -v gnumkdir)" "$TUC_STUBS/mkdir"
+  fi
 }
 
 # new_device [sdk] - fresh fake root, fake module dir and fake stock store.
