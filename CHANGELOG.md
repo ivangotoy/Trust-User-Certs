@@ -25,6 +25,7 @@
 
 ### Fork build after v5.5-ci31
 - Includes v5.6 from upstream (its list is under v5.6 in CHANGELOG.md).
+- If the phone was soft-restarted from the root manager with an earlier version of this module, restart it fully once after this update: a second Live Sync process left behind by a soft restart ends only then.
 - Android 14+: where a sync or Force Inject mounts a missing overlay, it mounts it over `/system/etc/security/cacerts` as well, like the boot inject of this fork.
 - The Action button's lists leave out the empty file Android leaves behind for a removed certificate, and give the number a certificate name needs (`<hash>.0`, `<hash>.1`) where one is missing before it.
 - At log level 0 a failed manual sync still writes its `===` line before its first error, so the Action button can show the errors of that sync. A sync without an error writes nothing.
@@ -36,6 +37,26 @@
 - A process of an app is never taken for a running sync or for Live Sync, whatever it calls itself. Before, an app could stop every sync that way.
 - An app that keeps starting processes named `zygote` can no longer make the inject count as failed.
 - The WebUI shows the certificate of a PEM file that is really stored, and a certificate with a very long name as what it is.
+- Of a PEM file only its first certificate goes into the trust store. Further certificates, text around it and a private key in the file stay out, and the log warns about them.
+- Only a whole certificate is stored and counted as trusted. An empty file, a saved web page, a `.p12` or a file cut short is left out, and a user certificate of the same name stays.
+- "Trusted" now means that this very certificate is in the store, not another one under the same file name.
+- After a failed sync or inject the status says FAILED instead of WORKING or READY, until one succeeds. After an update the status stays right until the reboot.
+- A failed sync is tried again at the next check of Live Sync.
+- Android 13 and older: a soft restart with Live Sync off, or a Force Inject after a failed refresh, no longer leaves a removed certificate trusted.
+- Android 13 and older: where KernelSU is loaded late, with Android already running, the certificates are injected too.
+- Android 14+: an app or `system_server` that starts while the store is rebuilt no longer keeps the old certificates.
+- An inject that cannot finish no longer leaves the phone with a partly filled store or without one.
+- Live Sync: one watcher at any time, also after a soft restart. Turning it off waits for a running sync instead of ending it half way, and works also while a watcher is starting.
+- Live Sync watches a custom certificate folder again that was deleted or renamed and made again.
+- A full `/data` no longer blocks every sync until a restart and no longer lets two syncs run at once; the log and the Action button name it as the reason.
+- A certificate replaced by another one of the same size and time is noticed.
+- An `exclude_subjects` rule that takes out one certificate no longer hides another CA with the same subject.
+- Bootloop guard: a phone that needs more than 3 minutes to boot (up to 30), or runs the boot scripts twice, is no longer counted as a failed boot, and the raised counter is on the disk before the inject starts.
+- Force Inject and Force Sync from a terminal app's root shell work for the whole phone. Where that is not possible they change nothing and say so.
+- The advice on a wrong file name gives a name that is free and that Android reads.
+- The installer stops when the module was not unpacked completely, and writes the default rules again into rule files a full disk left empty. To keep a rule file without rules, leave a line with `#` in it.
+- Removing the module also takes away an overlay that is in use.
+- WebUI: switches no longer jump back on a late status answer, a failed command is shown as an error and not as an empty list, and a certificate that expired today is shown as expired.
 
 ## v5.5
 
