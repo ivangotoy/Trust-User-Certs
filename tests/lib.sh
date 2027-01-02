@@ -21,6 +21,12 @@ TUC_REAL_GREP=$(command -v grep)
 
 make_stubs() {
   mkdir -p "$TUC_STUBS"
+  # mkdir of uutils 0.10 (Ubuntu 26.04) can succeed for two callers at once. The
+  # module's locks and the rows that run side by side need one winner, as on a
+  # phone: where GNU mkdir is there under its second name, it is used.
+  if command -v gnumkdir >/dev/null 2>&1; then
+    ln -s "$(command -v gnumkdir)" "$TUC_STUBS/mkdir"
+  fi
   # getprop <name>: values come from the environment of the test.
   cat >"$TUC_STUBS/getprop" <<'EOF'
 #!/bin/sh
